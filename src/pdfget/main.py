@@ -92,8 +92,8 @@ def build_parser() -> argparse.ArgumentParser:
         "-m",
         metavar="INPUT",
         help=(
-            "批量输入：CSV 路径、单值标识符或逗号分隔列表，自动识别"
-            " PMCID/PMID/DOI/arXiv ID（含新式 YYMM.NNNNN 与旧式 cs.LG/0703001）"
+            "批量输入：CSV 路径、文献库文件（.bib/.ris）、单值标识符或逗号分隔列表，"
+            "自动识别 PMCID/PMID/DOI/arXiv ID（含新式 YYMM.NNNNN 与旧式 cs.LG/0703001）"
         ),
     )
     group.add_argument(

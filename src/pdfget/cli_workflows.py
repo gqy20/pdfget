@@ -22,6 +22,7 @@ from .ablesci import (
     save_state,
 )
 from .ablesci_browser import AbleSciLoginError, browser_login
+from .bib_input import parse_bibliography_file
 from .config import (
     ABLESCI_BASE_URL,
     ABLESCI_COLLECT_SPACING,
@@ -738,7 +739,9 @@ def _collect_dois_from_input(input_value: str, column: str | None) -> list[str]:
     input_type = detect_input_type(input_value)
     if input_type == "invalid":
         raise ValueError(f"无效的输入: {input_value}")
-    if input_type == "csv_file":
+    if input_type in ("bibtex_file", "ris_file"):
+        papers = parse_bibliography_file(input_value)
+    elif input_type == "csv_file":
         detected = column
         if detected is None:
             try:
@@ -746,9 +749,9 @@ def _collect_dois_from_input(input_value: str, column: str | None) -> list[str]:
             except Exception as exc:
                 raise ValueError(f"无法自动检测CSV列名: {input_value} ({exc})") from exc
         identifiers = read_identifier_values_from_csv(input_value, detected)
+        papers = build_papers_from_identifiers(identifiers)
     else:
-        identifiers = parse_identifier_string(input_value)
-    papers = build_papers_from_identifiers(identifiers)
+        papers = build_papers_from_identifiers(parse_identifier_string(input_value))
     dois: list[str] = []
     for paper in papers:
         doi = str(paper.get("doi") or "").strip()

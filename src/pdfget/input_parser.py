@@ -15,6 +15,11 @@ def detect_input_type(input_str: str) -> str:
         return "invalid"
 
     input_str = input_str.strip()
+    lowered = input_str.lower()
+    if lowered.endswith((".bib", ".bibtex")):
+        return "bibtex_file"
+    if lowered.endswith(".ris"):
+        return "ris_file"
     if os.path.exists(input_str):
         return "csv_file"
     if "," in input_str:

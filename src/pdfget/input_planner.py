@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Protocol, cast
 
+from .bib_input import parse_bibliography_file
 from .download_plan import DownloadPlan, IdentifierResolver, build_download_plan
 from .input_parser import (
     auto_detect_column,
@@ -39,6 +40,20 @@ def build_download_plan_from_unified_input(
 
     if input_type == "invalid":
         raise ValueError(f"无效的输入: {input_value}")
+
+    if input_type in ("bibtex_file", "ris_file"):
+        papers = parse_bibliography_file(input_value)
+        plan_logger.info(f"文献库解析: {len(papers)} 条带 DOI 的条目")
+        if not papers:
+            raise ValueError(f"文献库文件中没有带 DOI 的条目: {input_value}")
+        if limit is not None and limit > 0:
+            papers = papers[:limit]
+        return build_download_plan(
+            papers,
+            source="unified_input",
+            resolver=resolver,
+            oa_resolver=oa_resolver,
+        )
 
     if input_type == "csv_file":
         plan_logger.info(f"检测到CSV文件输入: {input_value}")

@@ -414,6 +414,21 @@ pdfget -s "cancer" -l 100 --format markdown
 
 `-m` 参数支持三种输入模式，自动识别：
 
+### 模式0：文献库文件（BibTeX/RIS）
+
+```bash
+# Zotero/JabRef 导出的文献库直接下载（自动提取带 DOI 的条目）
+pdfget -m library.bib -d
+pdfget -m export.ris -d
+
+# 也可直接喂给科研通提交（无 DOI 条目自动跳过）
+pdfget --ablesci-submit -m library.bib -o pdfs
+```
+
+- 支持 `.bib`/`.bibtex`（BibTeX）与 `.ris`（RIS）两种格式
+- 只处理带 DOI 的条目（下载链路以 DOI 驱动），跳过数量会在日志中显示
+- DOI 条目自动走 PMCID → Unpaywall/OpenAlex/S2 → 预印本 的完整解析链
+
 ### 模式1：CSV文件路径
 
 ```bash
