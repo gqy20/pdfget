@@ -205,7 +205,9 @@ class PaperFetcher(NCBIBaseModule):
         if pdf_cache:
             from .storage import LocalPDFStore
 
-            deleted_count = LocalPDFStore(self.output_dir).cleanup_older_than(max_age_days=0)
+            deleted_count = LocalPDFStore(self.output_dir).cleanup_older_than(
+                max_age_days=0
+            )
             self.logger.info(f"清理了 {deleted_count} 个 PDF 文件")
 
     def _convert_pmids_to_pmcid_mapping(self, pmids: list[str]) -> dict[str, str]:

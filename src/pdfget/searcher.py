@@ -71,7 +71,9 @@ class PaperSearcher(NCBIBaseModule):
             include = include_arxiv if include_arxiv is not None else True
             return self._combined(query, limit, include_arxiv=include)
         if effective_source in {"pubmed", "europe_pmc", "arxiv", "openalex"}:
-            return self._single_source(query, limit, effective_source, require_pmcid=require_pmcid)
+            return self._single_source(
+                query, limit, effective_source, require_pmcid=require_pmcid
+            )
 
         self.logger.warning(
             f"Unknown data source: {effective_source}, falling back to default"
@@ -95,9 +97,7 @@ class PaperSearcher(NCBIBaseModule):
         seen: dict[str, dict[str, Any]] = {}
         unique: list[dict[str, Any]] = []
         for paper in candidates:
-            normalized = normalize_paper_record(
-                paper, str(paper.get("source") or "")
-            )
+            normalized = normalize_paper_record(paper, str(paper.get("source") or ""))
             key = build_dedupe_key(normalized)
             if not key:
                 unique.append(paper)
@@ -175,18 +175,14 @@ class PaperSearcher(NCBIBaseModule):
                 query = query.replace(f"year:{year}", f"FIRST_PDATE:{year}")
         return query
 
-    def _normalize_paper_data(
-        self, paper: dict[str, Any], source: str
-    ) -> PaperRecord:
+    def _normalize_paper_data(self, paper: dict[str, Any], source: str) -> PaperRecord:
         return normalize_paper_record(paper, source)
 
     # ------------------------------------------------------------------
     # Raw API helpers (private)
     # ------------------------------------------------------------------
 
-    def _search_pubmed_api(
-        self, query: str, limit: int = 50
-    ) -> list[dict[str, Any]]:
+    def _search_pubmed_api(self, query: str, limit: int = 50) -> list[dict[str, Any]]:
         try:
             self._rate_limit()
             search_response = self.session.get(
@@ -286,7 +282,9 @@ class PaperSearcher(NCBIBaseModule):
             page_size = min(500, limit)
             total_fetched = 0
 
-            full_query = f"({query}) AND pmcid:*" if require_pmcid and query.strip() else query
+            full_query = (
+                f"({query}) AND pmcid:*" if require_pmcid and query.strip() else query
+            )
             if require_pmcid and not query.strip():
                 full_query = "pmcid:*"
 
@@ -354,9 +352,7 @@ class PaperSearcher(NCBIBaseModule):
             self.logger.error(f"Europe PMC search error: {str(e)}")
             return []
 
-    def _search_openalex_api(
-        self, query: str, limit: int = 50
-    ) -> list[dict[str, Any]]:
+    def _search_openalex_api(self, query: str, limit: int = 50) -> list[dict[str, Any]]:
         """OpenAlex works 搜索（官方免费 API）：语义匹配 + cursor 翻页。
 
         结果里带 PMCID 的记录可直接走 PMC 下载路由；DOI 记录在计划期
@@ -437,9 +433,7 @@ class PaperSearcher(NCBIBaseModule):
             "source": "openalex",
         }
 
-    def _search_arxiv_api(
-        self, query: str, limit: int = 50
-    ) -> list[dict[str, Any]]:
+    def _search_arxiv_api(self, query: str, limit: int = 50) -> list[dict[str, Any]]:
         try:
             time.sleep(3.0)
             response = self.session.get(
@@ -461,9 +455,7 @@ class PaperSearcher(NCBIBaseModule):
             papers: list[dict[str, Any]] = []
 
             for entry in root.findall("atom:entry", namespace):
-                entry_id = entry.findtext(
-                    "atom:id", default="", namespaces=namespace
-                )
+                entry_id = entry.findtext("atom:id", default="", namespaces=namespace)
                 arxiv_id = entry_id.rsplit("/", 1)[-1] if entry_id else ""
                 title = " ".join(
                     entry.findtext(
@@ -483,9 +475,7 @@ class PaperSearcher(NCBIBaseModule):
                     for author in entry.findall("atom:author/atom:name", namespace)
                     if author.text
                 ]
-                doi = entry.findtext(
-                    "arxiv:doi", default="", namespaces=namespace
-                )
+                doi = entry.findtext("arxiv:doi", default="", namespaces=namespace)
 
                 pdf_url = ""
                 for link in entry.findall("atom:link", namespace):

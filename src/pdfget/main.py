@@ -85,7 +85,7 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="QUERY",
         help=(
             "搜索文献。要提高下载成功率，搜词加 'pubmed pmc[sb]' 过滤器"
-            "（例如: \"cancer AND pubmed pmc[sb]\"）"
+            '（例如: "cancer AND pubmed pmc[sb]"）'
         ),
     )
     group.add_argument(

@@ -189,7 +189,9 @@ def diagnose_failure(
         )
     if "不是 pdf 文件" in error or "not pdf" in error:
         return "invalid_pdf", False, "not_pdf", FAILURE_ADVICE["invalid_pdf"]
-    if _matches_any(error, ("401", "403", "forbidden", "unauthorized", "access denied", "权限")):
+    if _matches_any(
+        error, ("401", "403", "forbidden", "unauthorized", "access denied", "权限")
+    ):
         return (
             "access_denied",
             False,
@@ -202,7 +204,9 @@ def diagnose_failure(
         return "storage_error", True, "save_file", FAILURE_ADVICE["storage_error"]
     if stage == "worker_error":
         return "worker_error", True, "worker_error", FAILURE_ADVICE["worker_error"]
-    if _matches_any(error, ("timeout", "超时", "connection", "network", "429", "502", "503", "504")):
+    if _matches_any(
+        error, ("timeout", "超时", "connection", "network", "429", "502", "503", "504")
+    ):
         return "network", True, "network", FAILURE_ADVICE["network"]
     if "所有" in error and "源都失败" in error:
         return (

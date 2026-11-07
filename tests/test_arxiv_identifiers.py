@@ -35,7 +35,9 @@ class TestArxivIdentifierUtils:
         assert not IdentifierUtils.validate_arxiv_id("hep-th9901001")
 
     def test_normalize_arxiv_id(self):
-        assert IdentifierUtils.normalize_arxiv_id("arXiv:2301.12345v2") == "2301.12345v2"
+        assert (
+            IdentifierUtils.normalize_arxiv_id("arXiv:2301.12345v2") == "2301.12345v2"
+        )
         assert IdentifierUtils.normalize_arxiv_id("2301.12345") == "2301.12345"
         assert IdentifierUtils.normalize_arxiv_id("hep-th/9901001") == "hep-th/9901001"
 
@@ -48,7 +50,9 @@ class TestArxivCSVAndInput(CSVTestMixin):
         csv_data = [["ID"], ["2301.12345"], ["arXiv:2301.12346v2"]]
         csv_file = create_temp_csv_file(csv_data, temp_output_dir, "arxiv_only.csv")
 
-        result = classify_identifiers(read_identifier_values_from_csv(str(csv_file), "ID"))
+        result = classify_identifiers(
+            read_identifier_values_from_csv(str(csv_file), "ID")
+        )
 
         assert len(result["arxiv_ids"]) == 2
         assert "2301.12345" in result["arxiv_ids"]
@@ -84,7 +88,9 @@ class TestArxivCSVAndInput(CSVTestMixin):
         assert plan["entries"][0]["paper"]["arxiv_id"] == "2301.12345"
 
     @patch("pdfget.manager.UnifiedDownloadManager")
-    def test_download_from_unified_input_routes_arxiv_csv(self, mock_manager_class, temp_output_dir):
+    def test_download_from_unified_input_routes_arxiv_csv(
+        self, mock_manager_class, temp_output_dir
+    ):
         csv_data = [["ID"], ["arXiv:2301.12345"], ["2301.12346v2"]]
         csv_file = create_temp_csv_file(csv_data, temp_output_dir, "arxiv_download.csv")
 
@@ -92,7 +98,11 @@ class TestArxivCSVAndInput(CSVTestMixin):
         mock_manager_class.return_value = mock_manager
         mock_manager.download_batch.return_value = [
             {"arxiv_id": "2301.12345", "success": True, "path": "/tmp/2301.12345.pdf"},
-            {"arxiv_id": "2301.12346v2", "success": True, "path": "/tmp/2301.12346v2.pdf"},
+            {
+                "arxiv_id": "2301.12346v2",
+                "success": True,
+                "path": "/tmp/2301.12346v2.pdf",
+            },
         ]
 
         results = download_from_unified_input(

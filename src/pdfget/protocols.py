@@ -30,9 +30,7 @@ class IdentifierResolver(Protocol):
 class OAPdfResolver(Protocol):
     """Resolve DOI values to open-access PDF URLs for download planning."""
 
-    def resolve_oa_pdfs(
-        self, dois: list[str]
-    ) -> Mapping[str, tuple[str, str]]: ...
+    def resolve_oa_pdfs(self, dois: list[str]) -> Mapping[str, tuple[str, str]]: ...
 
 
 class SearchProvider(IdentifierResolver, Protocol):
@@ -61,4 +59,3 @@ class DownloadContext(Protocol):
 
 class UnifiedInputContext(SearchProvider, DownloadContext, Protocol):
     """Capabilities needed by unified input planning and downloading."""
-

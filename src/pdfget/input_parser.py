@@ -50,7 +50,9 @@ def parse_identifier_string(id_str: str) -> list[str]:
     """Parse a single identifier or comma-separated identifier list."""
     if not id_str or not id_str.strip():
         return []
-    return [identifier.strip() for identifier in id_str.split(",") if identifier.strip()]
+    return [
+        identifier.strip() for identifier in id_str.split(",") if identifier.strip()
+    ]
 
 
 def read_identifier_values_from_csv(csv_path: str, id_column: str = "ID") -> list[str]:

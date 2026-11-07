@@ -32,7 +32,9 @@ class TestCSVIdentifierReading(CSVTestMixin):
         csv_data = [["ID"], ["PMC10851947"], ["PMC10851948"], ["PMC10851949"]]
         csv_file = create_temp_csv_file(csv_data, temp_output_dir, "pmcid_only.csv")
 
-        result = classify_identifiers(read_identifier_values_from_csv(str(csv_file), "ID"))
+        result = classify_identifiers(
+            read_identifier_values_from_csv(str(csv_file), "ID")
+        )
 
         assert len(result["pmcids"]) == 3
         assert len(result["pmids"]) == 0
@@ -45,7 +47,9 @@ class TestCSVIdentifierReading(CSVTestMixin):
         csv_data = [["ID"], ["38238491"], ["38238492"], ["38238493"]]
         csv_file = create_temp_csv_file(csv_data, temp_output_dir, "pmid_only.csv")
 
-        result = classify_identifiers(read_identifier_values_from_csv(str(csv_file), "ID"))
+        result = classify_identifiers(
+            read_identifier_values_from_csv(str(csv_file), "ID")
+        )
 
         assert len(result["pmids"]) == 3
         assert len(result["pmcids"]) == 0
@@ -59,7 +63,9 @@ class TestCSVIdentifierReading(CSVTestMixin):
         csv_data = [["ID"], [identifiers[0]], [identifiers[1]], [identifiers[2]]]
         csv_file = create_temp_csv_file(csv_data, temp_output_dir, "doi_only.csv")
 
-        result = classify_identifiers(read_identifier_values_from_csv(str(csv_file), "ID"))
+        result = classify_identifiers(
+            read_identifier_values_from_csv(str(csv_file), "ID")
+        )
 
         assert len(result["dois"]) == 3
         assert len(result["pmcids"]) == 0
@@ -91,7 +97,9 @@ class TestCSVIdentifierReading(CSVTestMixin):
             csv_data, temp_output_dir, "with_empty_lines.csv"
         )
 
-        result = classify_identifiers(read_identifier_values_from_csv(str(csv_file), "ID"))
+        result = classify_identifiers(
+            read_identifier_values_from_csv(str(csv_file), "ID")
+        )
 
         # 应该跳过空行
         assert len(result["pmcids"]) == 1
@@ -372,14 +380,11 @@ class TestCSVDowloadIntegration(CSVTestMixin):
         mock_manager_class.return_value = mock_manager
 
         download_from_unified_input(
-            self.fetcher,
-            "PMC111111,38238491,10.1000/test,2301.12345"
+            self.fetcher, "PMC111111,38238491,10.1000/test,2301.12345"
         )
 
         papers = mock_manager.download_batch.call_args[0][0]
-        assert [
-            paper.get("pmcid") or paper.get("arxiv_id") for paper in papers
-        ] == [
+        assert [paper.get("pmcid") or paper.get("arxiv_id") for paper in papers] == [
             "PMC111111",
             "PMC222222",
             "PMC333333",
@@ -418,9 +423,7 @@ class TestCSVDowloadIntegration(CSVTestMixin):
         download_from_unified_input(self.fetcher, str(csv_file), column="ID")
 
         papers = mock_manager.download_batch.call_args[0][0]
-        assert [
-            paper.get("pmcid") or paper.get("arxiv_id") for paper in papers
-        ] == [
+        assert [paper.get("pmcid") or paper.get("arxiv_id") for paper in papers] == [
             "2301.12345",
             "PMC333333",
             "PMC111111",

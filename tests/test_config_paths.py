@@ -278,4 +278,6 @@ class TestSafeFilename:
         for pmcid, doi in cases:
             expected = old_downloader_logic(pmcid, doi)
             actual = self.fn(pmcid, doi)
-            assert actual == expected, f"不一致: doi={doi!r}, expected={expected}, actual={actual}"
+            assert (
+                actual == expected
+            ), f"不一致: doi={doi!r}, expected={expected}, actual={actual}"

@@ -181,9 +181,7 @@ class PDFDownloader:
         result = self._try_download_from_url(pdf_url, name, record.get("doi", ""))
         result["pdf_url"] = pdf_url
         result["source"] = "direct"
-        result["attempts"] = [
-            self._attempt_from_result("direct", result, url=pdf_url)
-        ]
+        result["attempts"] = [self._attempt_from_result("direct", result, url=pdf_url)]
         return result
 
     # ------------------------------------------------------------------
@@ -201,9 +199,7 @@ class PDFDownloader:
     def _allowed_sources(self, candidates: list[str]) -> list[str]:
         return [source for source in self.source_priority if source in candidates]
 
-    def _try_pmc_oa(
-        self, pmcid: str, doi: str, arxiv_id: str
-    ) -> dict[str, Any]:
+    def _try_pmc_oa(self, pmcid: str, doi: str, arxiv_id: str) -> dict[str, Any]:
         """Drive the PMC OA Service; returns an attempt dict."""
         self.logger.info("尝试 PMC OA Service")
         try:
@@ -249,9 +245,7 @@ class PDFDownloader:
             "error": "PMC OA Service 处理成功但未找到PDF文件",
         }
 
-    def _try_download_from_url(
-        self, url: str, pmcid: str, doi: str
-    ) -> dict[str, Any]:
+    def _try_download_from_url(self, url: str, pmcid: str, doi: str) -> dict[str, Any]:
         """Stream one URL into the archive; returns the unified result dict."""
         try:
             self.logger.debug(f"尝试下载 PDF: {url}")

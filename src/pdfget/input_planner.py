@@ -35,7 +35,9 @@ def build_download_plan_from_unified_input(
     logger: PlannerLogger | None = None,
 ) -> DownloadPlan:
     """Build a download plan from a CSV path or identifier string."""
-    plan_logger = logger if logger is not None else cast(PlannerLogger, get_logger(__name__))
+    plan_logger = (
+        logger if logger is not None else cast(PlannerLogger, get_logger(__name__))
+    )
     input_type = detect_input_type(input_value)
 
     if input_type == "invalid":

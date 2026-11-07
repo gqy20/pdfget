@@ -137,29 +137,31 @@ class TestPaperSearcher:
             patch.object(
                 searcher,
                 "_single_source",
-                side_effect=lambda *a, **kw: [
-                    {
-                        "pmid": "1",
-                        "doi": "10.1000/example",
-                        "title": "Shared",
-                        "source": a[2],
-                    },
-                    {
-                        "pmid": "1",
-                        "doi": "10.1000/example",
-                        "title": "A  Shared   Title",
-                        "source": a[2],
-                    },
-                ]
-                if a[2] == "pubmed"
-                else [
-                    {
-                        "pmid": "99",
-                        "doi": "10.1000/example",
-                        "title": "A shared title",
-                        "source": a[2],
-                    }
-                ],
+                side_effect=lambda *a, **kw: (
+                    [
+                        {
+                            "pmid": "1",
+                            "doi": "10.1000/example",
+                            "title": "Shared",
+                            "source": a[2],
+                        },
+                        {
+                            "pmid": "1",
+                            "doi": "10.1000/example",
+                            "title": "A  Shared   Title",
+                            "source": a[2],
+                        },
+                    ]
+                    if a[2] == "pubmed"
+                    else [
+                        {
+                            "pmid": "99",
+                            "doi": "10.1000/example",
+                            "title": "A shared title",
+                            "source": a[2],
+                        }
+                    ]
+                ),
             ),
         ):
             results = searcher.search_papers("q", source="both", limit=10)
@@ -172,14 +174,18 @@ class TestPaperSearcher:
         with patch.object(
             searcher,
             "_single_source",
-            side_effect=lambda *a, **kw: [
-                {"pmid": "1", "title": "P", "source": "pubmed"},
-                {"arxiv_id": "2301.12345", "title": "A", "source": "arxiv"}
-                if a[2] == "arxiv"
-                else {},
-            ]
-            if a[2] != "europe_pmc"
-            else [],
+            side_effect=lambda *a, **kw: (
+                [
+                    {"pmid": "1", "title": "P", "source": "pubmed"},
+                    (
+                        {"arxiv_id": "2301.12345", "title": "A", "source": "arxiv"}
+                        if a[2] == "arxiv"
+                        else {}
+                    ),
+                ]
+                if a[2] != "europe_pmc"
+                else []
+            ),
         ):
             results = searcher.search_papers("q", source="all", limit=10)
             sources = {r.get("source") for r in results}
@@ -187,9 +193,7 @@ class TestPaperSearcher:
 
     def test_combined_passes_include_arxiv_override(self, searcher):
         with patch.object(searcher, "_single_source", return_value=[]) as mock_single:
-            searcher.search_papers(
-                "q", source="both", limit=10, include_arxiv=True
-            )
+            searcher.search_papers("q", source="both", limit=10, include_arxiv=True)
             sources = [call.args[2] for call in mock_single.call_args_list]
             assert "arxiv" in sources
 
@@ -208,7 +212,9 @@ class TestPaperSearcher:
     # ---- normalise ----------------------------------------------------------
 
     def test_normalize_paper_data_missing_fields(self, searcher):
-        result = searcher._normalize_paper_data({"pmid": "12345", "title": "x"}, "pubmed")
+        result = searcher._normalize_paper_data(
+            {"pmid": "12345", "title": "x"}, "pubmed"
+        )
         assert result["doi"] == ""
         assert result["authors"] == []
 

@@ -40,9 +40,7 @@ class TestDOIIntegration:
             "10.1016/j.cell.2020.01.021": "PMC789012",
         }
         # 模拟 PMID → PMCID 转换结果
-        mock_process_pmids.return_value = [
-            {"pmid": "38238491", "pmcid": "PMC999999"}
-        ]
+        mock_process_pmids.return_value = [{"pmid": "38238491", "pmcid": "PMC999999"}]
 
         # 模拟下载结果
         mock_download.return_value = [
@@ -137,7 +135,9 @@ PMC12345,Paper 4 PMCID"""
     # 集成测试4: DOI转换失败时的处理
     @patch("pdfget.manager.UnifiedDownloadManager.download_batch")
     @patch("pdfget.doi_converter.DOIConverter.batch_doi_to_pmcid")
-    def test_doi_conversion_failure_handling(self, mock_batch_convert, mock_download, fetcher):
+    def test_doi_conversion_failure_handling(
+        self, mock_batch_convert, mock_download, fetcher
+    ):
         """
         测试: DOI转换失败时的处理（mock 避免真实网络请求）
         """

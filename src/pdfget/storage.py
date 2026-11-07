@@ -51,9 +51,7 @@ class LocalPDFStore:
         return self.path_for(record).exists()
 
     @contextmanager
-    def open_writer(
-        self, record: dict[str, Any]
-    ) -> Iterator[IO[bytes]]:
+    def open_writer(self, record: dict[str, Any]) -> Iterator[IO[bytes]]:
         """Open a binary write handle for streaming a PDF response into the archive.
 
         On exception (or empty content), the partially-written file is removed.

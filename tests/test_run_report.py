@@ -233,9 +233,7 @@ def test_build_run_summary_classifies_common_failure_modes():
         output_dir="pdfs",
     )
 
-    categories = [
-        entry["failure_category"] for entry in summary["results"]
-    ]
+    categories = [entry["failure_category"] for entry in summary["results"]]
     assert categories == [
         "metadata_missing",
         "invalid_pdf",

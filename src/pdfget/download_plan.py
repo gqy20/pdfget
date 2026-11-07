@@ -158,9 +158,7 @@ def build_download_plan(
         and paper["doi"] not in doi_to_pmcid
     ]
     doi_to_oa = (
-        oa_resolver.resolve_oa_pdfs(dois_for_oa)
-        if oa_resolver and dois_for_oa
-        else {}
+        oa_resolver.resolve_oa_pdfs(dois_for_oa) if oa_resolver and dois_for_oa else {}
     )
 
     entries: list[DownloadPlanEntry] = []
@@ -187,7 +185,9 @@ def build_download_plan(
         elif duplicate_of is not None:
             skip_reason = "duplicate"
 
-        merged_sources = [_source_label(normalized, source)] if status == "ready" else []
+        merged_sources = (
+            [_source_label(normalized, source)] if status == "ready" else []
+        )
         entries.append(
             {
                 "index": index,
@@ -228,11 +228,7 @@ def build_download_plan(
 
 def ready_papers(plan: DownloadPlan) -> list[PaperRecord]:
     """Return papers that should be passed to the download manager."""
-    return [
-        entry["paper"]
-        for entry in plan["entries"]
-        if entry["status"] == "ready"
-    ]
+    return [entry["paper"] for entry in plan["entries"] if entry["status"] == "ready"]
 
 
 def save_download_plan(output_dir: str, plan: DownloadPlan) -> Path:

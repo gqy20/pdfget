@@ -29,11 +29,7 @@ def test_quiet_logging_suppresses_non_error_records(capsys):
     logger.error("should_be_emitted", code="download_failed")
 
     captured = capsys.readouterr()
-    records = [
-        json.loads(line)
-        for line in captured.err.splitlines()
-        if line.strip()
-    ]
+    records = [json.loads(line) for line in captured.err.splitlines() if line.strip()]
 
     assert [record["message"] for record in records] == ["should_be_emitted"]
     assert records[0]["code"] == "download_failed"

@@ -143,46 +143,46 @@ class UnifiedDownloadManager:
                 try:
                     ordered_results[index] = future.result()
                 except Exception as exc:
-                    ordered_results[index] = (
-                        {
-                            "doi": paper.get("doi", ""),
-                            "pmcid": paper.get("pmcid", ""),
-                            "arxiv_id": paper.get("arxiv_id", ""),
-                            "success": False,
-                            "error": str(exc),
-                            "stage": "worker_error",
-                            "source": "worker",
-                            "attempts": [
-                                {
-                                    "source": "worker",
-                                    "success": False,
-                                    "stage": "worker_error",
-                                    "error": str(exc),
-                                }
-                            ],
-                        }
-                    )
+                    ordered_results[index] = {
+                        "doi": paper.get("doi", ""),
+                        "pmcid": paper.get("pmcid", ""),
+                        "arxiv_id": paper.get("arxiv_id", ""),
+                        "success": False,
+                        "error": str(exc),
+                        "stage": "worker_error",
+                        "source": "worker",
+                        "attempts": [
+                            {
+                                "source": "worker",
+                                "success": False,
+                                "stage": "worker_error",
+                                "error": str(exc),
+                            }
+                        ],
+                    }
 
         return [
-            result
-            if result is not None
-            else {
-                "doi": paper.get("doi", ""),
-                "pmcid": paper.get("pmcid", ""),
-                "arxiv_id": paper.get("arxiv_id", ""),
-                "success": False,
-                "error": "Not found",
-                "stage": "worker_error",
-                "source": "worker",
-                "attempts": [
-                    {
-                        "source": "worker",
-                        "success": False,
-                        "stage": "worker_error",
-                        "error": "Not found",
-                    }
-                ],
-            }
+            (
+                result
+                if result is not None
+                else {
+                    "doi": paper.get("doi", ""),
+                    "pmcid": paper.get("pmcid", ""),
+                    "arxiv_id": paper.get("arxiv_id", ""),
+                    "success": False,
+                    "error": "Not found",
+                    "stage": "worker_error",
+                    "source": "worker",
+                    "attempts": [
+                        {
+                            "source": "worker",
+                            "success": False,
+                            "stage": "worker_error",
+                            "error": "Not found",
+                        }
+                    ],
+                }
+            )
             for paper, result in zip(papers, ordered_results, strict=True)
         ]
 
