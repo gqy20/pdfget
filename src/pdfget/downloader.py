@@ -174,6 +174,9 @@ class PDFDownloader:
     def _via_direct(self, record: dict[str, Any]) -> dict[str, Any]:
         pdf_url = record.get("pdf_url", "")
         name = record.get("identifier") or record.get("title", "paper")
+        # DOI 已通过 doi 参数驱动文件命名；不要把 DOI 塞进 pmcid 槽
+        if name == record.get("doi", ""):
+            name = ""
         result = self._try_download_from_url(pdf_url, name, record.get("doi", ""))
         result["pdf_url"] = pdf_url
         result["source"] = "direct"

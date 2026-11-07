@@ -209,6 +209,30 @@ class TestPDFDownloader:
         assert "pmcid" not in result
         assert result["pdf_url"] == "https://example.com/direct.pdf"
 
+    def test_via_direct_doi_only_record_saves_with_safe_filename(
+        self, downloader, tmp_dir
+    ):
+        """DOI-only 记录（OA 解析注入 pdf_url）保存为平铺的安全文件名"""
+        mock_response = Mock()
+        mock_response.raise_for_status.return_value = None
+        mock_response.headers = {"content-type": "application/pdf"}
+        mock_response.iter_content.return_value = [b"pdf data"]
+        downloader.session.get = Mock(return_value=mock_response)
+
+        result = downloader.download_paper(
+            {
+                "doi": "10.35792/zot.41.2.2021.36884",
+                "pdf_url": "https://ejournal.example.org/download/36884",
+            }
+        )
+
+        assert result["success"] is True
+        path = Path(result["path"])
+        # 不会把 DOI 中的 "/" 当成目录分隔符
+        assert path.parent == tmp_dir
+        assert path.name == "1035792zot412202136884.pdf"
+        assert path.read_bytes() == b"pdf data"
+
     def test_priority_respects_arxiv_over_direct(self, session, tmp_dir):
         downloader = PDFDownloader(
             str(tmp_dir),

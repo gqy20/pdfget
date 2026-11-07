@@ -32,6 +32,16 @@ class TestLocalPDFStore:
         path = store.path_for({"pmcid": "", "doi": "", "arxiv_id": "2301.12345"})
         assert path.name == "2301.12345.pdf"
 
+    def test_path_for_with_only_doi_sanitizes_slashes(self, tmp_path: Path):
+        """DOI-only 记录（OA 解析注入的 direct_pdf）生成安全的单文件名"""
+        store = LocalPDFStore(tmp_path)
+        path = store.path_for(
+            {"pmcid": "", "doi": "10.35792/zot.41.2.2021.36884", "arxiv_id": ""}
+        )
+        assert path.parent == tmp_path
+        assert "/" not in path.name and "\\" not in path.name
+        assert path.name == "1035792zot412202136884.pdf"
+
     def test_path_for_falls_back_to_paper_pdf(self, tmp_path: Path):
         store = LocalPDFStore(tmp_path)
         path = store.path_for({"pmcid": "", "doi": "", "arxiv_id": ""})

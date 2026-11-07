@@ -14,14 +14,19 @@ def make_pdf_filename(pmcid: str, doi: str | None = None) -> str:
     """生成安全的 PDF 文件名。
 
     Args:
-        pmcid: PMCID（如 "PMC123456"）
+        pmcid: PMCID（如 "PMC123456"），可为空
         doi: DOI 字符串，可为 None 或空字符串
 
     Returns:
-        安全的文件名字符串，如 "PMC123456_101186s12916020016904.pdf" 或 "PMC123456.pdf"
+        安全的文件名字符串，如 "PMC123456_101186s12916020016904.pdf"、
+        "PMC123456.pdf" 或 "101186s12916020016904.pdf"
     """
+    # PMCID 同样需要清洗：direct 路由历史上会把 identifier（DOI/标题）放进该槽位，
+    # 含 "/" 或空格时会被当成路径分隔符导致保存失败
+    safe_pmcid = re.sub(r"[^a-zA-Z0-9]", "", pmcid or "")
+
     if not doi:
-        return f"{pmcid}.pdf"
+        return f"{safe_pmcid}.pdf" if safe_pmcid else "paper.pdf"
 
     # 移除 .pdf 后缀（防止双重后缀）
     clean = doi
@@ -34,6 +39,6 @@ def make_pdf_filename(pmcid: str, doi: str | None = None) -> str:
 
     # 清洗后为空则回退到纯 PMCID
     if not safe:
-        return f"{pmcid}.pdf"
+        return f"{safe_pmcid}.pdf" if safe_pmcid else "paper.pdf"
 
-    return f"{pmcid}_{safe}.pdf"
+    return f"{safe_pmcid}_{safe}.pdf" if safe_pmcid else f"{safe}.pdf"

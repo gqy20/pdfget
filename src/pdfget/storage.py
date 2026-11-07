@@ -42,6 +42,8 @@ class LocalPDFStore:
             return self.output_dir / make_pdf_filename(pmcid, doi)
         if arxiv_id:
             return self.output_dir / f"{arxiv_id}.pdf"
+        if doi:
+            return self.output_dir / make_pdf_filename("", doi)
         return self.output_dir / "paper.pdf"
 
     def has(self, record: dict[str, Any]) -> bool:
