@@ -71,3 +71,13 @@ DOI_BATCH_SIZE = 10  # 批量DOI查询的批次大小
 DOI_USE_FALLBACK = True  # 是否使用CrossRef作为备选方案
 DOI_CROSSREF_EMAIL = ""  # CrossRef API邮箱（可选）
 DOI_CROSSREF_USER_AGENT = "PDFGet/1.0"  # CrossRef API User-Agent
+
+# OA解析设置（Unpaywall / OpenAlex，用于 DOI-only 记录的开放获取 PDF 解析）
+OA_RESOLVER_ENABLED = os.environ.get("PDFGET_OA_RESOLVER", "1") not in {
+    "0",
+    "false",
+    "False",
+}  # 设为 0/false 可整体关闭 OA 解析
+OA_CONTACT_EMAIL = os.environ.get("PDFGET_OA_EMAIL", "")  # Unpaywall 必需；缺省回退到 NCBI 邮箱
+OA_RATE_LIMIT = 1  # OA 解析 API 速率限制（请求/秒）
+OA_QUERY_TIMEOUT = 10  # OA 解析请求超时时间（秒）

@@ -13,6 +13,7 @@ from .input_parser import (
     read_identifier_values_from_csv,
 )
 from .logger import get_logger
+from .protocols import OAPdfResolver
 
 
 class PlannerLogger(Protocol):
@@ -29,6 +30,7 @@ def build_download_plan_from_unified_input(
     column: str | None = None,
     limit: int | None = None,
     resolver: IdentifierResolver | None = None,
+    oa_resolver: OAPdfResolver | None = None,
     logger: PlannerLogger | None = None,
 ) -> DownloadPlan:
     """Build a download plan from a CSV path or identifier string."""
@@ -56,7 +58,9 @@ def build_download_plan_from_unified_input(
         papers = build_papers_from_identifiers(identifiers)
         if limit is not None and limit > 0:
             papers = papers[:limit]
-        return build_download_plan(papers, source="unified_input", resolver=resolver)
+        return build_download_plan(
+            papers, source="unified_input", resolver=resolver, oa_resolver=oa_resolver
+        )
 
     if input_type in ["single", "multiple"]:
         identifiers = parse_identifier_string(input_value)
@@ -67,6 +71,8 @@ def build_download_plan_from_unified_input(
         papers = build_papers_from_identifiers(identifiers)
         if limit:
             papers = papers[:limit]
-        return build_download_plan(papers, source="unified_input", resolver=resolver)
+        return build_download_plan(
+            papers, source="unified_input", resolver=resolver, oa_resolver=oa_resolver
+        )
 
     raise ValueError(f"未知的输入类型: {input_type}")

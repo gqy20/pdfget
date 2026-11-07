@@ -16,9 +16,12 @@ from .config import (
     DEFAULT_SOURCE,
     NCBI_API_KEY,
     NCBI_EMAIL,
+    OA_CONTACT_EMAIL,
+    OA_RESOLVER_ENABLED,
     get_cache_dir,
 )
 from .doi_converter import DOIConverter
+from .oa_resolver import OAResolver
 from .pmcid import PMCIDRetriever
 from .searcher import PaperSearcher
 from .utils.cache_manager import CacheManager
@@ -73,6 +76,12 @@ class PaperFetcher(NCBIBaseModule):
         )
         self.doi_converter = DOIConverter(
             self.session, email=self.email, api_key=self.api_key
+        )
+        # OA 解析器：邮箱优先用 OA 专用配置，回退到 NCBI 邮箱（CLI -e 亦生效）
+        self.oa_resolver: OAResolver | None = (
+            OAResolver(self.session, email=OA_CONTACT_EMAIL or self.email)
+            if OA_RESOLVER_ENABLED
+            else None
         )
         self.abstract_supplementor = AbstractSupplementor(timeout=5, delay=0.2)
 

@@ -1,0 +1,210 @@
+"""
+OA解析器模块
+
+通过 Unpaywall 和 OpenAlex 官方 API 将 DOI 解析为开放获取（OA）PDF 直链。
+只接受明确的 PDF 直链字段（url_for_pdf / pdf_url），拒绝落地页 URL。
+解析结果供 download_plan 注入 ``pdf_url``，走既有 ``direct_pdf`` 策略下载。
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import requests
+
+from .config import OA_QUERY_TIMEOUT, OA_RATE_LIMIT
+from .logger import get_logger
+from .retry import retry_with_backoff
+from .utils import RateLimiter
+
+
+class OAResolver:
+    """OA解析器 - 将 DOI 解析为开放获取 PDF 直链。
+
+    Public API:
+
+    - ``resolve_oa_pdfs(dois)`` — the only public entry point.
+
+    All other methods are private strategy/internal helpers and may
+    change between releases without notice.
+    """
+
+    # Unpaywall API 端点（查询需要 email 参数）
+    UNPAYWALL_API_URL = "https://api.unpaywall.org/v2/"
+
+    # OpenAlex API 端点（mailto 可选，用于进入礼貌池）
+    OPENALEX_API_URL = "https://api.openalex.org/works/"
+
+    def __init__(self, session: requests.Session, email: str = ""):
+        """
+        初始化OA解析器
+
+        Args:
+            session: requests.Session实例
+            email: 联系邮箱（Unpaywall 必需；OpenAlex 可选，用于礼貌池）
+        """
+        self.session = session
+        self.email = (email or "").strip()
+        self.logger = get_logger(__name__)
+        self.rate_limiter = RateLimiter(rate_limit=OA_RATE_LIMIT)
+        # 内存缓存：按归一化 DOI 记录命中与未命中，避免同一轮重复查询
+        self._cache: dict[str, tuple[str, str] | None] = {}
+
+    def resolve_oa_pdfs(self, dois: list[str]) -> dict[str, tuple[str, str]]:
+        """
+        批量解析 DOI 到 OA PDF 直链
+
+        Args:
+            dois: DOI 字符串列表
+
+        Returns:
+            DOI 到 (pdf_url, provider) 的映射；只有解析出直链的 DOI 会出现在结果里，
+            键与传入的 DOI 字符串保持一致
+        """
+        results: dict[str, tuple[str, str]] = {}
+        queried = 0
+
+        for key in dois:
+            doi = self._normalize_doi(key)
+            if not doi:
+                continue
+            if doi in self._cache:
+                cached = self._cache[doi]
+                if cached:
+                    results[key] = cached
+                continue
+
+            queried += 1
+            resolution = self._resolve_one(doi)
+            self._cache[doi] = resolution
+            if resolution:
+                results[key] = resolution
+
+        if queried:
+            self.logger.info(
+                f"OA 解析完成: {len(results)}/{queried} 个 DOI 找到 OA PDF 直链"
+            )
+        return results
+
+    # ------------------------------------------------------------------
+    # Per-DOI resolution strategies (private)
+    # ------------------------------------------------------------------
+
+    def _resolve_one(self, doi: str) -> tuple[str, str] | None:
+        """单个 DOI 的解析：Unpaywall 优先（需邮箱），未命中再查 OpenAlex。"""
+        if self.email:
+            url = self._query_unpaywall(doi)
+            if url:
+                self.logger.debug(f"Unpaywall 命中: {doi} -> {url}")
+                return url, "unpaywall"
+
+        url = self._query_openalex(doi)
+        if url:
+            self.logger.debug(f"OpenAlex 命中: {doi} -> {url}")
+            return url, "openalex"
+
+        return None
+
+    def _query_unpaywall(self, doi: str) -> str | None:
+        """通过 Unpaywall API 查询 OA PDF 直链。"""
+        self.rate_limiter.wait_for_rate_limit()
+        try:
+            response = self._make_request_with_retry(
+                url=f"{self.UNPAYWALL_API_URL}{doi}",
+                params={"email": self.email},
+                timeout=OA_QUERY_TIMEOUT,
+            )
+            if not response or response.status_code != 200:
+                self.logger.debug(f"Unpaywall 无结果 ({doi})")
+                return None
+
+            data = response.json()
+            if not data.get("is_oa"):
+                return None
+            return self._pick_pdf_url(
+                data.get("best_oa_location") or {},
+                key="url_for_pdf",
+                locations=data.get("oa_locations") or [],
+            )
+        except Exception as e:
+            self.logger.debug(f"Unpaywall 查询异常 ({doi}): {e}")
+            return None
+
+    def _query_openalex(self, doi: str) -> str | None:
+        """通过 OpenAlex API 查询 OA PDF 直链。"""
+        self.rate_limiter.wait_for_rate_limit()
+        params = {"mailto": self.email} if self.email else None
+        try:
+            response = self._make_request_with_retry(
+                url=f"{self.OPENALEX_API_URL}doi:{doi}",
+                params=params,
+                timeout=OA_QUERY_TIMEOUT,
+            )
+            if not response or response.status_code != 200:
+                self.logger.debug(f"OpenAlex 无结果 ({doi})")
+                return None
+
+            data = response.json()
+            return self._pick_pdf_url(
+                data.get("best_oa_location") or {},
+                key="pdf_url",
+                locations=data.get("locations") or [],
+            )
+        except Exception as e:
+            self.logger.debug(f"OpenAlex 查询异常 ({doi}): {e}")
+            return None
+
+    # ------------------------------------------------------------------
+    # Response parsing / request helpers (private)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _pick_pdf_url(
+        best_location: dict[str, Any],
+        *,
+        key: str,
+        locations: list[dict[str, Any]],
+    ) -> str | None:
+        """优先取 best_location 的 PDF 直链，为空时扫描候选位置列表。"""
+        candidate = str(best_location.get(key) or "").strip()
+        if candidate.startswith("http"):
+            return candidate
+        for location in locations:
+            if not isinstance(location, dict):
+                continue
+            candidate = str(location.get(key) or "").strip()
+            if candidate.startswith("http"):
+                return candidate
+        return None
+
+    def _make_request_with_retry(self, **kwargs: Any) -> requests.Response | None:
+        """带重试的 GET 请求；重试耗尽或异常时返回 None。"""
+        retry_decorator = retry_with_backoff(max_retries=3)
+
+        @retry_decorator
+        def _request() -> requests.Response:
+            return self.session.get(**kwargs)
+
+        try:
+            response: requests.Response = _request()
+            return response
+        except Exception as e:
+            self.logger.debug(f"OA 解析请求失败（重试后仍失败）: {e}")
+            return None
+
+    def _normalize_doi(self, value: str) -> str:
+        """去掉常见 DOI 前缀与空白，返回小写形式（DOI 大小写不敏感）。"""
+        doi = (value or "").strip()
+        lowered = doi.lower()
+        for prefix in (
+            "https://doi.org/",
+            "http://doi.org/",
+            "https://dx.doi.org/",
+            "http://dx.doi.org/",
+            "doi.org/",
+            "doi:",
+        ):
+            if lowered.startswith(prefix):
+                doi = doi[len(prefix) :].strip()
+                break
+        return doi.lower()

@@ -348,7 +348,15 @@ def load_resume_plan_or_papers(
         return load_download_plan(resume_path), "download_plan"
     if schema == "run_summary.v2":
         papers = load_failed_papers(resume_path)
-        return build_download_plan(papers, source="resume", resolver=fetcher), "run_summary"
+        return (
+            build_download_plan(
+                papers,
+                source="resume",
+                resolver=fetcher,
+                oa_resolver=getattr(fetcher, "oa_resolver", None),
+            ),
+            "run_summary",
+        )
     raise ValueError(f"不支持的续跑文件 schema: {schema}")
 
 
@@ -409,7 +417,12 @@ def run_search_workflow(
             stream_output=args.format != "json",
         )
 
-        plan = build_download_plan(papers, source="search", resolver=fetcher)
+        plan = build_download_plan(
+            papers,
+            source="search",
+            resolver=fetcher,
+            oa_resolver=getattr(fetcher, "oa_resolver", None),
+        )
         log_download_plan(logger, plan)
         plan_file = emit_download_plan(logger, plan, args.o)
         downloadable_papers = ready_papers(plan)
@@ -486,6 +499,7 @@ def run_unified_input_workflow(
         column=args.c,
         limit=args.l,
         resolver=fetcher,
+        oa_resolver=getattr(fetcher, "oa_resolver", None),
         logger=logger,
     )
     log_download_plan(logger, plan)

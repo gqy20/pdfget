@@ -150,6 +150,148 @@ def test_choose_download_strategy_prefers_pmc_then_arxiv_then_pdf():
     assert choose_download_strategy(pdf_record) == "direct_pdf"
 
 
+class _OAResolver:
+    """Duck-typed OA resolver fake; records queried DOIs."""
+
+    def __init__(self, mappings: dict[str, tuple[str, str]]):
+        self.mappings = mappings
+        self.queried: list[str] = []
+
+    def resolve_oa_pdfs(self, dois: list[str]) -> dict[str, tuple[str, str]]:
+        self.queried.extend(dois)
+        return {doi: self.mappings[doi] for doi in dois if doi in self.mappings}
+
+
+def test_build_download_plan_injects_oa_pdf_url_for_doi_only_records():
+    oa_resolver = _OAResolver(
+        {"10.2000/oa": ("https://example.org/oa.pdf", "unpaywall")}
+    )
+
+    plan = build_download_plan(
+        [{"doi": "10.2000/oa", "source": "pubmed"}],
+        source="search",
+        oa_resolver=oa_resolver,
+    )
+
+    assert plan["ready"] == 1
+    entry = plan["entries"][0]
+    assert entry["status"] == "ready"
+    assert entry["strategy"] == "direct_pdf"
+    assert entry["resolved_by"] == "unpaywall"
+    assert entry["resolved_from"] == "10.2000/oa"
+    assert entry["download_url"] == "https://example.org/oa.pdf"
+    assert entry["paper"]["pdf_url"] == "https://example.org/oa.pdf"
+    assert entry["paper"]["is_downloadable"] is True
+
+
+def test_build_download_plan_reports_openalex_provider():
+    oa_resolver = _OAResolver(
+        {"10.2000/openalex": ("https://example.org/x.pdf", "openalex")}
+    )
+
+    plan = build_download_plan(
+        [{"doi": "10.2000/openalex", "source": "pubmed"}],
+        source="search",
+        oa_resolver=oa_resolver,
+    )
+
+    assert plan["entries"][0]["resolved_by"] == "openalex"
+
+
+def test_oa_resolver_only_consults_dois_that_missed_pmcid_resolution():
+    oa_resolver = _OAResolver(
+        {"10.2000/missing-pmcid": ("https://example.org/oa.pdf", "unpaywall")}
+    )
+
+    plan = build_download_plan(
+        [
+            {"doi": "10.1000/test", "source": "pubmed"},  # _Resolver 会解析出 PMC1000
+            {"doi": "10.2000/missing-pmcid", "source": "pubmed"},
+        ],
+        source="search",
+        resolver=_Resolver(),
+        oa_resolver=oa_resolver,
+    )
+
+    assert oa_resolver.queried == ["10.2000/missing-pmcid"]
+    assert plan["entries"][0]["strategy"] == "pmc"
+    assert plan["entries"][1]["strategy"] == "direct_pdf"
+
+
+def test_pmcid_resolution_wins_over_oa_resolution():
+    oa_resolver = _OAResolver(
+        {"10.1000/test": ("https://example.org/oa.pdf", "unpaywall")}
+    )
+
+    plan = build_download_plan(
+        [{"doi": "10.1000/test", "source": "pubmed"}],
+        source="search",
+        resolver=_Resolver(),  # 该 DOI 能解析出 PMCID
+        oa_resolver=oa_resolver,
+    )
+
+    assert plan["entries"][0]["strategy"] == "pmc"
+    assert plan["entries"][0]["resolved_by"] == "doi_to_pmcid"
+
+
+def test_oa_miss_keeps_unresolved_identifier_skip():
+    oa_resolver = _OAResolver({})
+
+    plan = build_download_plan(
+        [{"doi": "10.2000/paywalled", "source": "pubmed"}],
+        source="search",
+        oa_resolver=oa_resolver,
+    )
+
+    assert plan["ready"] == 0
+    assert plan["entries"][0]["status"] == "skipped"
+    assert plan["entries"][0]["skip_reason"] == "unresolved_identifier"
+
+
+def test_without_oa_resolver_doi_only_records_still_skip():
+    plan = build_download_plan(
+        [{"doi": "10.1000/missing", "source": "pubmed"}],
+        source="search",
+        resolver=_Resolver(),
+    )
+
+    assert plan["entries"][0]["status"] == "skipped"
+    assert plan["entries"][0]["skip_reason"] == "unresolved_identifier"
+
+
+def test_oa_resolved_duplicates_are_deduplicated():
+    oa_resolver = _OAResolver(
+        {"10.2000/oa": ("https://example.org/oa.pdf", "unpaywall")}
+    )
+
+    plan = build_download_plan(
+        [
+            {"doi": "10.2000/oa", "source": "pubmed"},
+            {"doi": "10.2000/oa", "source": "europe_pmc"},
+        ],
+        source="search",
+        oa_resolver=oa_resolver,
+    )
+
+    assert plan["ready"] == 1
+    assert plan["skipped"] == 1
+    assert plan["entries"][1]["skip_reason"] == "duplicate"
+
+
+def test_records_with_own_strategy_are_not_sent_to_oa_resolver():
+    oa_resolver = _OAResolver({})
+
+    plan = build_download_plan(
+        [{"pmcid": "PMC1", "doi": "10.1000/test", "source": "pubmed"}],
+        source="search",
+        resolver=_Resolver(),
+        oa_resolver=oa_resolver,
+    )
+
+    assert oa_resolver.queried == []
+    assert plan["entries"][0]["strategy"] == "pmc"
+
+
 def test_save_download_plan_writes_latest_and_archived_copy(tmp_path):
     plan = build_download_plan([{"pmcid": "PMC1", "source": "pubmed"}], source="search")
 

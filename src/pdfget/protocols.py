@@ -27,6 +27,14 @@ class IdentifierResolver(Protocol):
     def resolve_dois(self, dois: list[str]) -> Mapping[str, str]: ...
 
 
+class OAPdfResolver(Protocol):
+    """Resolve DOI values to open-access PDF URLs for download planning."""
+
+    def resolve_oa_pdfs(
+        self, dois: list[str]
+    ) -> Mapping[str, tuple[str, str]]: ...
+
+
 class SearchProvider(IdentifierResolver, Protocol):
     """Search and resolve papers for CLI workflows."""
 

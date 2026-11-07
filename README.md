@@ -51,6 +51,7 @@ PDFGet 是一个专为科研工作者设计的智能文献获取工具，集成 
 
 - 🔍 **智能搜索** - 支持高级检索语法，精确查找文献
 - 📥 **批量下载** - 自动下载开放获取 PDF，支持并发
+- 🌐 **OA 自动解析** - DOI 文献自动经 Unpaywall / OpenAlex 解析开放获取副本
 - 📋 **混合输入** - 支持 CSV 文件与命令行中的 PMCID/PMID/DOI/arXiv ID 混合下载
 - 🎯 **PMC 过滤** - 使用 `pubmed pmc[sb]` 确保 100% 可下载
 - 🧠 **arXiv 支持** - 支持按 `-S arxiv` 搜索并直接下载 arXiv PDF
@@ -200,6 +201,18 @@ uv run pdfget -s "machine learning" -l 20
 - `-k KEY` - NCBI API 密钥
 
 **获取 API 密钥**：访问 [NCBI 账户设置](https://www.ncbi.nlm.nih.gov/account/settings/)
+
+### OA 解析配置（可选）
+
+对没有 PMCID 的 DOI 文献，PDFGet 会在计划阶段自动查询 [Unpaywall](https://unpaywall.org/) 和 [OpenAlex](https://openalex.org/) 寻找合法开放获取副本（默认开启，无需密钥）：
+
+- `PDFGET_OA_EMAIL` - OA 解析联系邮箱（Unpaywall 必需；未设置时回退到 NCBI 邮箱 / `-e` 参数）
+- `PDFGET_OA_RESOLVER` - 设为 `0` 可整体关闭 OA 解析
+
+```bash
+# 推荐：配置邮箱后 Unpaywall 也会参与解析
+export PDFGET_OA_EMAIL="you@example.com"
+```
 
 ## 使用示例
 

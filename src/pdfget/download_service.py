@@ -103,6 +103,7 @@ def download_from_unified_input(
         column=column,
         limit=limit,
         resolver=fetcher,
+        oa_resolver=getattr(fetcher, "oa_resolver", None),
         logger=fetcher.logger,
     )
     return execute_download_plan(

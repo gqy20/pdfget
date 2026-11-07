@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Literal, TypedDict, cast
 
 from .paper_schema import PaperRecord, normalize_paper_record
-from .protocols import IdentifierResolver
+from .protocols import IdentifierResolver, OAPdfResolver
 
 DownloadStrategy = Literal["pmc", "arxiv", "direct_pdf"]
 PlanStatus = Literal["ready", "skipped"]
@@ -91,6 +91,7 @@ def _resolve_download_record(
     *,
     pmid_to_pmcid: Mapping[str, str],
     doi_to_pmcid: Mapping[str, str],
+    doi_to_oa: Mapping[str, tuple[str, str]],
 ) -> tuple[PaperRecord, str, str]:
     """Add resolved download identifiers to a paper record when possible."""
     if paper["pmcid"] or paper["arxiv_id"] or paper["pdf_url"]:
@@ -110,6 +111,15 @@ def _resolve_download_record(
             paper["doi"],
         )
 
+    oa_resolution = doi_to_oa.get(paper["doi"]) if paper["doi"] else None
+    if oa_resolution:
+        pdf_url, provider = oa_resolution
+        return (
+            normalize_paper_record({**paper, "pdf_url": pdf_url}),
+            provider or "doi_to_oa",
+            paper["doi"],
+        )
+
     return paper, "", ""
 
 
@@ -118,6 +128,7 @@ def build_download_plan(
     *,
     source: str = "unknown",
     resolver: IdentifierResolver | None = None,
+    oa_resolver: OAPdfResolver | None = None,
 ) -> DownloadPlan:
     """Build a download plan from normalized or raw paper dictionaries."""
     normalized_papers = [
@@ -137,6 +148,21 @@ def build_download_plan(
     pmid_to_pmcid = resolver.resolve_pmids(pmids_to_resolve) if resolver else {}
     doi_to_pmcid = resolver.resolve_dois(dois_to_resolve) if resolver else {}
 
+    # OA 解析：对未转换为 PMCID 的 DOI 查询 Unpaywall / OpenAlex，
+    # 命中则注入 pdf_url，走 direct_pdf 策略下载
+    dois_for_oa = [
+        paper["doi"]
+        for paper in normalized_papers
+        if paper["doi"]
+        and not choose_download_strategy(paper)
+        and paper["doi"] not in doi_to_pmcid
+    ]
+    doi_to_oa = (
+        oa_resolver.resolve_oa_pdfs(dois_for_oa)
+        if oa_resolver and dois_for_oa
+        else {}
+    )
+
     entries: list[DownloadPlanEntry] = []
     seen_ready: dict[str, int] = {}
     for index, normalized_paper in enumerate(normalized_papers):
@@ -144,6 +170,7 @@ def build_download_plan(
             normalized_paper,
             pmid_to_pmcid=pmid_to_pmcid,
             doi_to_pmcid=doi_to_pmcid,
+            doi_to_oa=doi_to_oa,
         )
         strategy = choose_download_strategy(normalized)
         dedupe_key = build_dedupe_key(normalized)

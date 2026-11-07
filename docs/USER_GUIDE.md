@@ -9,6 +9,7 @@
 - [完整参数说明](#完整参数说明)
 - [输出格式详解](#输出格式详解)
 - [混合标识符输入](#混合标识符输入)
+- [开放获取自动解析](#开放获取自动解析)
 - [结构化输出](#结构化输出)
 - [故障排除](#故障排除)
 
@@ -481,6 +482,38 @@ pdfget -m examples/identifiers.csv --delay 2.0
 - DOI会自动转换为PMCID，转换成功率约60-80%（取决于文献是否被PMC收录）
 - 无法转换的PMID/DOI会被跳过，不会影响其他标识符的下载
 - 列名检测不区分大小写
+
+## 开放获取自动解析
+
+对于没有 PMCID 的 DOI 文献（通常是未被 PMC 收录的期刊），PDFGet 会在计划阶段自动查询
+[Unpaywall](https://unpaywall.org/) 和 [OpenAlex](https://openalex.org/) 两个官方开放获取数据库，
+寻找该 DOI 的合法 OA 副本（出版社 OA、机构库、预印本等）。命中后直接下载该 PDF。
+
+### 工作方式
+
+- 触发时机：DOI 无法转换为 PMCID 时（PMC 收录的文献优先走 PMC 通道）
+- 查询顺序：Unpaywall → OpenAlex，只接受直接的 PDF 链接（拒绝落地页）
+- 默认开启，无需任何密钥；两个都是官方免费 API
+- 下载计划（`download_plan.json`）中命中的条目会显示 `strategy=direct_pdf`，
+  `resolved_by` 字段记录命中的来源（`unpaywall` 或 `openalex`）
+
+### 配置（可选）
+
+```bash
+# 推荐：配置联系邮箱后 Unpaywall 也会参与解析（Unpaywall 要求提供邮箱）
+export PDFGET_OA_EMAIL="you@example.com"
+```
+
+- 未配置 `PDFGET_OA_EMAIL` 时会回退使用 NCBI 邮箱（`-e` 参数或 `PDFGET_NCBI_EMAIL`）
+- 不配置邮箱时仅使用 OpenAlex 解析，功能仍然可用
+- 设 `PDFGET_OA_RESOLVER=0` 可整体关闭 OA 解析，行为与旧版本一致
+
+### 适用场景
+
+```bash
+# 批量下载 DOI 列表（很多非 PMC 期刊的 OA 论文现在可以直接下载了）
+pdfget -m dois.csv -c doi -d
+```
 
 ## 故障排除
 

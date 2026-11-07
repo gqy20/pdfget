@@ -138,7 +138,11 @@ def build_parser() -> argparse.ArgumentParser:
             "stdout 仅输出 JSON payload，便于 Agent/脚本消费"
         ),
     )
-    parser.add_argument("-e", metavar="EMAIL", help="NCBI API 邮箱（提高请求限制）")
+    parser.add_argument(
+        "-e",
+        metavar="EMAIL",
+        help="NCBI API 邮箱（提高请求限制，同时用作 Unpaywall/OpenAlex 联系邮箱）",
+    )
     parser.add_argument("-k", metavar="KEY", help="NCBI API 密钥（可选）")
     parser.add_argument(
         "--delay",

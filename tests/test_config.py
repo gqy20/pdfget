@@ -66,3 +66,18 @@ class TestConfig:
         monkeypatch.delenv("PDFGET_NCBI_EMAIL", raising=False)
         monkeypatch.delenv("PDFGET_NCBI_API_KEY", raising=False)
         importlib.reload(config_module)
+
+    def test_oa_settings_from_environment(self, monkeypatch):
+        """测试 OA 解析设置从环境变量读取"""
+        monkeypatch.setenv("PDFGET_OA_EMAIL", "oa@example.com")
+        monkeypatch.setenv("PDFGET_OA_RESOLVER", "0")
+
+        reloaded = importlib.reload(config_module)
+
+        assert reloaded.OA_CONTACT_EMAIL == "oa@example.com"
+        assert reloaded.OA_RESOLVER_ENABLED is False
+
+        monkeypatch.delenv("PDFGET_OA_EMAIL", raising=False)
+        monkeypatch.delenv("PDFGET_OA_RESOLVER", raising=False)
+        importlib.reload(config_module)
+        assert config_module.OA_RESOLVER_ENABLED is True

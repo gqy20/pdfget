@@ -458,6 +458,7 @@ def test_main_unified_input_arxiv_id(monkeypatch, tmp_path):
         column=None,
         limit=main_module.DEFAULT_SEARCH_LIMIT,
         resolver=fetcher,
+        oa_resolver=fetcher.oa_resolver,
         logger=ANY,
     )
     main_module.UnifiedDownloadManager.assert_called_once()
