@@ -222,8 +222,10 @@ class TestOAResolver:
         assert resolver.resolve_oa_pdfs(["10.1000/netfail"]) == {}
 
     def test_rate_limiter_called_before_each_request(self, resolver):
-        """每次请求前都应用限速"""
-        resolver.rate_limiter = Mock()
+        """每次请求前都应用对应源的限速"""
+        resolver._unpaywall_limiter = Mock()
+        resolver._openalex_limiter = Mock()
+        resolver._s2_limiter = Mock()
 
         def _get(**kwargs):
             response = Mock()
@@ -235,8 +237,10 @@ class TestOAResolver:
 
         resolver.resolve_oa_pdfs(["10.1000/a", "10.1000/b"])
 
-        # 每个 DOI 依次查 Unpaywall + OpenAlex，各限速一次
-        assert resolver.rate_limiter.wait_for_rate_limit.call_count == 4
+        # 每个 DOI 依次查 Unpaywall + OpenAlex（无 key 不查 S2），各限速一次
+        assert resolver._unpaywall_limiter.wait_for_rate_limit.call_count == 2
+        assert resolver._openalex_limiter.wait_for_rate_limit.call_count == 2
+        assert resolver._s2_limiter.wait_for_rate_limit.call_count == 0
 
     def test_doi_prefixes_are_normalized(self, resolver, session):
         """常见 DOI 前缀被归一化后查询"""

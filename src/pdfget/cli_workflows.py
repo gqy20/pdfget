@@ -328,6 +328,47 @@ def emit_download_results(
     return download_results_file
 
 
+def emit_failed_dois(
+    logger: Logger,
+    results: list[DownloadResult],
+    output_dir: str,
+    *,
+    plan_entries: Sequence[Mapping[str, Any]] | None = None,
+) -> Path | None:
+    """把失败/未解决的 DOI 导出为 failed_dois.csv，可直接喂给 --ablesci-submit。
+
+    来源有两类：下载失败且有 DOI 的记录，以及计划期因
+    ``unresolved_identifier`` 跳过且有 DOI 的条目（它们从未进入下载）。
+    """
+    dois: list[str] = []
+    for result in results:
+        if result.get("success"):
+            continue
+        doi = str(result.get("doi") or "").strip()
+        if doi and doi not in dois:
+            dois.append(doi)
+    for entry in plan_entries or []:
+        if entry.get("status") != "skipped":
+            continue
+        if entry.get("skip_reason") != "unresolved_identifier":
+            continue
+        doi = str((entry.get("paper") or {}).get("doi") or "").strip()
+        if doi and doi not in dois:
+            dois.append(doi)
+    if not dois:
+        return None
+
+    path = Path(output_dir) / "failed_dois.csv"
+    with open(path, "w", encoding="utf-8", newline="") as fp:
+        fp.write("doi\n")
+        for doi in dois:
+            fp.write(f"{doi}\n")
+    logger.info(
+        f"失败 DOI 已导出: {path}（可直接用于 pdfget --ablesci-submit -m {path.name}）"
+    )
+    return path
+
+
 def emit_run_summary(
     logger: Logger,
     results: list[DownloadResult],
@@ -501,6 +542,7 @@ def run_search_workflow(
             args.format,
             source="search",
         )
+        emit_failed_dois(logger, results, args.o, plan_entries=plan["entries"])
         return
 
     if args.S == "arxiv":
@@ -578,6 +620,7 @@ def run_unified_input_workflow(
         source="unified_input",
         input_value=args.m,
     )
+    emit_failed_dois(logger, results, args.o, plan_entries=plan["entries"])
 
 
 def run_resume_workflow(
@@ -628,6 +671,7 @@ def run_resume_workflow(
         source="resume",
         input_value=args.resume,
     )
+    emit_failed_dois(logger, results, args.o, plan_entries=plan["entries"])
 
 
 # ---------------------------------------------------------------------------

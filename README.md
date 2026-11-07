@@ -229,7 +229,8 @@ pip install "pdfget[ablesci]"
 pdfget --ablesci-login
 
 # 3. 把失败的 DOI 提交为求助（低频串行，单次最多 10 篇）
-pdfget --ablesci-submit -m dois.csv -c doi -o pdfs
+#    下载结束后会自动在输出目录生成 failed_dois.csv，可直接回喂：
+pdfget --ablesci-submit -m pdfs/failed_dois.csv -o pdfs
 
 # 4. 稍后收货：下载已完成的 PDF（完结后文件仅保留 24 小时！）
 pdfget --ablesci-collect -o pdfs

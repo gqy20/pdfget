@@ -32,6 +32,7 @@ class PDFDownloader:
     """
 
     DOWNLOAD_CHUNK_SIZE = 8192
+    DOWNLOAD_PROGRESS_BYTES = 2 * 1024 * 1024  # 进度日志间隔（字节）
 
     def __init__(
         self,
@@ -318,6 +319,9 @@ class PDFDownloader:
         record = {"pmcid": pmcid, "doi": doi, "arxiv_id": ""}
         path = self.store.path_for(record)
         content_length = 0
+        last_reported = 0
+        label = doi or pmcid or "file"
+        total_bytes = self._content_length(response)
 
         try:
             with self.store.open_writer(record) as fp:
@@ -326,6 +330,9 @@ class PDFDownloader:
                         continue
                     fp.write(chunk)
                     content_length += len(chunk)
+                    if content_length - last_reported >= self.DOWNLOAD_PROGRESS_BYTES:
+                        last_reported = content_length
+                        self._log_download_progress(label, content_length, total_bytes)
 
             if content_length == 0:
                 path.unlink(missing_ok=True)
@@ -359,6 +366,29 @@ class PDFDownloader:
                 pmcid=pmcid,
                 doi=doi,
             )
+
+    @staticmethod
+    def _content_length(response: requests.Response) -> int | None:
+        """从响应头解析总字节数；缺失或非法时返回 None。"""
+        try:
+            total = int(response.headers.get("content-length") or 0)
+        except (ValueError, AttributeError, TypeError):
+            return None
+        return total or None
+
+    def _log_download_progress(
+        self, label: str, downloaded: int, total: int | None
+    ) -> None:
+        """按固定间隔报告下载进度（大文件长时间无反馈时的可见性）。"""
+        downloaded_mb = downloaded / (1024 * 1024)
+        if total:
+            total_mb = total / (1024 * 1024)
+            percent = min(100.0, downloaded_mb / total_mb * 100) if total else 0
+            self.logger.info(
+                f"[{label}] 下载进度: {downloaded_mb:.1f}/{total_mb:.1f} MB ({percent:.0f}%)"
+            )
+        else:
+            self.logger.info(f"[{label}] 已下载 {downloaded_mb:.1f} MB")
 
     # ------------------------------------------------------------------
     # Result / retry helpers (private)

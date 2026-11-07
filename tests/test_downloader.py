@@ -151,9 +151,7 @@ class TestPDFDownloader:
         )
 
         assert result["success"] is True
-        assert [attempt["source"] for attempt in result["attempts"]] == [
-            "europe_pmc"
-        ]
+        assert [attempt["source"] for attempt in result["attempts"]] == ["europe_pmc"]
         downloader.pmc_oa_service.process_pmcid.assert_not_called()
 
     def test_via_pmcid_normalizes_bare_pmcid(self, downloader):
@@ -208,6 +206,41 @@ class TestPDFDownloader:
         assert result["success"] is True
         assert "pmcid" not in result
         assert result["pdf_url"] == "https://example.com/direct.pdf"
+
+    def test_save_stream_logs_progress_for_large_files(
+        self, downloader, tmp_dir, monkeypatch
+    ):
+        """超过进度阈值后按间隔输出下载进度（含总量百分比）"""
+        monkeypatch.setattr(PDFDownloader, "DOWNLOAD_PROGRESS_BYTES", 4)
+        downloader.logger = Mock()
+
+        mock_response = Mock()
+        mock_response.raise_for_status.return_value = None
+        mock_response.headers = {
+            "content-type": "application/pdf",
+            "content-length": "12",
+        }
+        mock_response.iter_content.return_value = [
+            b"a" * 3,
+            b"b" * 3,
+            b"c" * 3,
+            b"d" * 3,
+        ]
+        downloader.session.get = Mock(return_value=mock_response)
+
+        result = downloader._try_download_from_url(
+            "http://example.com/big.pdf", "PMC1", "10.1000/big"
+        )
+
+        assert result["success"] is True
+        progress_logs = [
+            str(c.args[0])
+            for c in downloader.logger.info.call_args_list
+            if "下载进度" in str(c.args[0])
+        ]
+        assert len(progress_logs) == 2  # 6B 与 12B 处各一条
+        assert "6.0/12.0 MB" not in progress_logs[0]  # 字节级阈值不换算成 MB 误导
+        assert "下载进度" in progress_logs[0] and "100" in progress_logs[1]
 
     def test_via_direct_doi_only_record_saves_with_safe_filename(
         self, downloader, tmp_dir

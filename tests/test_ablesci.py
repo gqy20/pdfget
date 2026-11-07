@@ -774,3 +774,43 @@ class TestCollectWorkflow:
         entry = load_state(tmp_path)["assists"]["10.1000/aaa"]
         assert entry["status"] == "submitted"
         assert get_credentials_path().exists() is True
+
+
+class TestEmitFailedDois:
+    """failed_dois.csv 导出（喂给 --ablesci-submit 的流水线件）"""
+
+    def test_exports_failed_and_unresolved_dois(self, tmp_path):
+        results = [
+            {"success": False, "doi": "10.1000/failed-download"},
+            {"success": True, "doi": "10.1000/ok"},  # 成功的不进清单
+            {"success": False, "doi": ""},  # 无 DOI 跳过
+        ]
+        plan_entries = [
+            {
+                "status": "skipped",
+                "skip_reason": "unresolved_identifier",
+                "paper": {"doi": "10.1000/never-tried"},
+            },
+            {
+                "status": "skipped",
+                "skip_reason": "duplicate",
+                "paper": {"doi": "10.1000/dup"},  # 重复项不是失败
+            },
+            {"status": "ready", "paper": {"doi": "10.1000/ready"}},
+        ]
+
+        path = cw.emit_failed_dois(
+            Mock(), results, str(tmp_path), plan_entries=plan_entries
+        )
+
+        assert path is not None and path.exists()
+        lines = path.read_text(encoding="utf-8").splitlines()
+        assert lines[0] == "doi"
+        assert lines[1:] == ["10.1000/failed-download", "10.1000/never-tried"]
+
+    def test_no_failures_returns_none(self, tmp_path):
+        results = [{"success": True, "doi": "10.1000/ok"}]
+        assert (
+            cw.emit_failed_dois(Mock(), results, str(tmp_path), plan_entries=[]) is None
+        )
+        assert not (tmp_path / "failed_dois.csv").exists()

@@ -91,7 +91,9 @@ OA_RESOLVER_ENABLED = os.environ.get("PDFGET_OA_RESOLVER", "1") not in {
     "False",
 }  # 设为 0/false 可整体关闭 OA 解析
 OA_CONTACT_EMAIL = os.environ.get("PDFGET_OA_EMAIL", "")  # Unpaywall 必需；缺省回退到 NCBI 邮箱
-OA_RATE_LIMIT = 1  # OA 解析 API 速率限制（请求/秒）
+OA_UNPAYWALL_RATE_LIMIT = 1  # Unpaywall 限速（请求/秒，礼貌约定）
+OA_OPENALEX_RATE_LIMIT = 5  # OpenAlex 限速（请求/秒，礼貌池允许 10）
+OA_S2_RATE_LIMIT = 1  # Semantic Scholar 免费档限速（请求/秒）
 OA_QUERY_TIMEOUT = 10  # OA 解析请求超时时间（秒）
 S2_API_KEY = os.environ.get("PDFGET_S2_API_KEY", "")  # Semantic Scholar key；未配置时该源不参与
 

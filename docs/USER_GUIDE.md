@@ -545,6 +545,9 @@ Cookie 粘贴到终端。
 # 把 CSV 里的 DOI 逐条发布为求助（串行、每单间隔 60 秒、单次最多 10 篇）
 pdfget --ablesci-submit -m dois.csv -c doi -o pdfs
 
+# 每次下载结束后输出目录会自动生成 failed_dois.csv（失败的与未解析的 DOI），
+# 可直接回喂给 submit；已下载与已在跟踪中的条目会被自动跳过
+
 # 等待应助完成后收货（AI 应助通常 1 分钟内完成）
 pdfget --ablesci-collect -o pdfs
 ```

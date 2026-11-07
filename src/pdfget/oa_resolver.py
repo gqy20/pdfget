@@ -13,7 +13,13 @@ from typing import Any
 
 import requests
 
-from .config import OA_QUERY_TIMEOUT, OA_RATE_LIMIT, S2_API_KEY
+from .config import (
+    OA_OPENALEX_RATE_LIMIT,
+    OA_QUERY_TIMEOUT,
+    OA_S2_RATE_LIMIT,
+    OA_UNPAYWALL_RATE_LIMIT,
+    S2_API_KEY,
+)
 from .logger import get_logger
 from .retry import retry_with_backoff
 from .utils import RateLimiter
@@ -57,7 +63,10 @@ class OAResolver:
         self.email = (email or "").strip()
         self.s2_api_key = (s2_api_key or S2_API_KEY).strip()
         self.logger = get_logger(__name__)
-        self.rate_limiter = RateLimiter(rate_limit=OA_RATE_LIMIT)
+        # 分源限速：Unpaywall 1/s（礼貌约定）、OpenAlex 5/s（礼貌池）、S2 1/s（免费档）
+        self._unpaywall_limiter = RateLimiter(rate_limit=OA_UNPAYWALL_RATE_LIMIT)
+        self._openalex_limiter = RateLimiter(rate_limit=OA_OPENALEX_RATE_LIMIT)
+        self._s2_limiter = RateLimiter(rate_limit=OA_S2_RATE_LIMIT)
         # 内存缓存：按归一化 DOI 记录命中与未命中，避免同一轮重复查询
         self._cache: dict[str, tuple[str, str] | None] = {}
 
@@ -124,7 +133,7 @@ class OAResolver:
 
     def _query_unpaywall(self, doi: str) -> str | None:
         """通过 Unpaywall API 查询 OA PDF 直链。"""
-        self.rate_limiter.wait_for_rate_limit()
+        self._unpaywall_limiter.wait_for_rate_limit()
         try:
             response = self._make_request_with_retry(
                 url=f"{self.UNPAYWALL_API_URL}{doi}",
@@ -149,7 +158,7 @@ class OAResolver:
 
     def _query_openalex(self, doi: str) -> str | None:
         """通过 OpenAlex API 查询 OA PDF 直链。"""
-        self.rate_limiter.wait_for_rate_limit()
+        self._openalex_limiter.wait_for_rate_limit()
         params = {"mailto": self.email} if self.email else None
         try:
             response = self._make_request_with_retry(
@@ -173,7 +182,7 @@ class OAResolver:
 
     def _query_s2(self, doi: str) -> str | None:
         """通过 Semantic Scholar API 查询 OA PDF 直链（openAccessPdf.url）。"""
-        self.rate_limiter.wait_for_rate_limit()
+        self._s2_limiter.wait_for_rate_limit()
         try:
             # 429 属常见情况（共享池/限额），快速失败避免拖慢计划期
             response = self._make_request_with_retry(
