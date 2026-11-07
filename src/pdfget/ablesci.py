@@ -172,6 +172,7 @@ class AbleSciClient:
     Public API:
 
     - ``verify_session()``
+    - ``sign_in()``
     - ``smart_lookup(identifier)``
     - ``create_assist(doi, title, *, url="")``
     - ``get_assist_status(assist_id)``
@@ -207,6 +208,47 @@ class AbleSciClient:
         if response.status_code in (301, 302, 303, 307, 308):
             return _LOGIN_MARK not in str(response.headers.get("Location", ""))
         return response.status_code == 200
+
+    # -- 每日签到（幂等，顺手收益） ------------------------------------------
+
+    def sign_in(self) -> dict[str, Any]:
+        """每日签到；已签到时返回 already=True，网络/格式异常不抛错。"""
+        result: dict[str, Any] = {
+            "success": False,
+            "already": False,
+            "message": "",
+            "points": "",
+        }
+        try:
+            response = self.session.get(
+                f"{ABLESCI_BASE_URL}/user/sign", timeout=ABLESCI_TIMEOUT
+            )
+        except requests.RequestException as exc:
+            result["message"] = f"网络错误: {exc}"
+            return result
+        # 真实接口 content-type 为 text/html 但 body 是 JSON，先试解析
+        try:
+            payload = response.json()
+        except ValueError:
+            result["message"] = f"签到响应异常: HTTP {response.status_code}"
+            return result
+        if not isinstance(payload, dict):
+            result["message"] = "签到响应格式异常"
+            return result
+        message = str(payload.get("msg") or payload.get("message") or "")
+        if payload.get("code") == 0:
+            result["success"] = True
+            result["message"] = message
+            points_match = re.search(r"(\d+)\s*积分", message)
+            if points_match:
+                result["points"] = points_match.group(1)
+            return result
+        if "签到" in message and "已" in message:
+            result["already"] = True
+            result["message"] = message
+            return result
+        result["message"] = message or f"签到返回 code={payload.get('code')}"
+        return result
 
     # -- 智能提取（官方元数据补全） ------------------------------------------
 

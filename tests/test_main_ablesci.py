@@ -24,15 +24,27 @@ from pdfget.ablesci import (
 class _Logger:
     def info(self, message: str) -> None: ...
 
-    def error(self, message: str) -> None: ...
+    def error(self, message: str, **kwargs) -> None: ...
 
     def warning(self, message: str) -> None: ...
+
+    def debug(self, message: str) -> None: ...
 
 
 @pytest.fixture
 def config_dir(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("PDFGET_CONFIG_DIR", str(tmp_path / "config"))
     return tmp_path / "config"
+
+
+@pytest.fixture(autouse=True)
+def _no_real_sign_in(monkeypatch):
+    """屏蔽真实签到网络调用：CLI 集成测试只关心工作流本身。"""
+    monkeypatch.setattr(
+        AbleSciClient,
+        "sign_in",
+        lambda self: {"success": False, "already": True, "message": "", "points": ""},
+    )
 
 
 @pytest.fixture

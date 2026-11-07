@@ -665,7 +665,10 @@ def _normalize_ablesci_doi(value: str) -> str:
 def _ablesci_client_or_none(
     logger: Logger, client_cls: type[AbleSciClient]
 ) -> AbleSciClient | None:
-    """构造已验证会话的客户端；未配置/过期时提示并返回 None。"""
+    """构造已验证会话的客户端；未配置/过期时提示并返回 None。
+
+    会话有效时顺手执行每日签到（幂等，失败静默，不影响主流程）。
+    """
     cookie = resolve_ablesci_cookie()
     if not cookie:
         logger.info("未配置科研通凭据，跳过（运行 pdfget --ablesci-login 启用该通道）")
@@ -674,6 +677,15 @@ def _ablesci_client_or_none(
     if not client.verify_session():
         logger.error("科研通登录已过期，请重新运行 pdfget --ablesci-login")
         return None
+    sign_in = client.sign_in()
+    if sign_in.get("success"):
+        points = str(sign_in.get("points") or "")
+        suffix = f"，获得 {points} 积分" if points else ""
+        logger.info(f"今日科研通签到已完成{suffix}")
+    elif sign_in.get("already"):
+        logger.debug(f"今日已签到: {sign_in.get('message', '')}")
+    else:
+        logger.debug(f"签到未成功（不影响本次操作）: {sign_in.get('message', '')}")
     return client
 
 

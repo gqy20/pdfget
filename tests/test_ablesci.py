@@ -458,6 +458,87 @@ class TestAbleSciClient:
         assert result["success"] is False
 
 
+class TestSignIn:
+    """每日签到（幂等，顺手收益）"""
+
+    def test_sign_in_success_with_points(self):
+        session = FakeSession(
+            [
+                (
+                    "user/sign",
+                    _resp(
+                        200,
+                        json_data={"code": 0, "msg": "签到成功，获得10积分"},
+                        headers={"content-type": "text/html"},
+                    ),
+                )
+            ]
+        )
+        result = AbleSciClient("k=v", session=session).sign_in()
+        assert result["success"] is True
+        assert result["points"] == "10"
+
+    def test_sign_in_already_signed(self):
+        session = FakeSession(
+            [
+                (
+                    "user/sign",
+                    _resp(
+                        200,
+                        json_data={
+                            "code": 1,
+                            "msg": "签到失败，您今天已于 [09:03:33] 签到。",
+                        },
+                    ),
+                )
+            ]
+        )
+        result = AbleSciClient("k=v", session=session).sign_in()
+        assert result["success"] is False
+        assert result["already"] is True
+
+    def test_sign_in_network_error_does_not_raise(self):
+        session = FakeSession([("user/sign", requests.ConnectionError("boom"))])
+        result = AbleSciClient("k=v", session=session).sign_in()
+        assert result["success"] is False
+        assert result["already"] is False
+
+    def test_sign_in_html_response_does_not_raise(self):
+        session = FakeSession(
+            [("user/sign", _resp(200, text="<html>login page</html>"))]
+        )
+        result = AbleSciClient("k=v", session=session).sign_in()
+        assert result["success"] is False
+
+    def test_submit_workflow_signs_in(self, tmp_path, config_dir):
+        """submit/collect 走客户端时顺手触发签到"""
+        save_cookie("k=v")
+        calls: list[str] = []
+
+        class FakeClient:
+            def __init__(self, cookie: str):
+                pass
+
+            def verify_session(self) -> bool:
+                return True
+
+            def sign_in(self):
+                calls.append("sign_in")
+                return {
+                    "success": True,
+                    "already": False,
+                    "message": "ok",
+                    "points": "10",
+                }
+
+            def smart_lookup(self, identifier: str):
+                return None
+
+        args = Mock(m="10.1000/aaa", c=None, o=str(tmp_path))
+        cw.run_ablesci_submit_workflow(args, logger=Mock(), client_cls=FakeClient)
+        assert calls == ["sign_in"]
+
+
 class TestSubmitWorkflow:
     def _client_cls(self, script: dict):
         """构造脚本化的假客户端类。"""
@@ -471,6 +552,9 @@ class TestSubmitWorkflow:
 
             def verify_session(self) -> bool:
                 return script.get("verify", True)
+
+            def sign_in(self):
+                return {"success": False, "already": True, "message": "", "points": ""}
 
             def smart_lookup(self, identifier: str):
                 return script.get("lookup", {}).get(identifier)
@@ -588,6 +672,9 @@ class TestCollectWorkflow:
             def verify_session(self) -> bool:
                 return True
 
+            def sign_in(self):
+                return {"success": False, "already": True, "message": "", "points": ""}
+
             def get_assist_status(self, assist_id: str):
                 return {
                     "state": "completed",
@@ -631,6 +718,9 @@ class TestCollectWorkflow:
             def verify_session(self) -> bool:
                 return True
 
+            def sign_in(self):
+                return {"success": False, "already": True, "message": "", "points": ""}
+
             def get_assist_status(self, assist_id: str):
                 return {
                     "state": "expired",
@@ -663,6 +753,9 @@ class TestCollectWorkflow:
 
             def verify_session(self) -> bool:
                 return True
+
+            def sign_in(self):
+                return {"success": False, "already": True, "message": "", "points": ""}
 
             def get_assist_status(self, assist_id: str):
                 return {
