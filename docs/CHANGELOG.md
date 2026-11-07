@@ -5,6 +5,14 @@
 格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.0.0/)，
 并且本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+### Changed
+- **PMC 下载渠道迁移**：PMC 官方已于 2026 年 8 月停用 OA Web Service（`oa.fcgi`）与 legacy FTP，`PMCOAService` 改为对接官方替代渠道 PMC Open Data（AWS Open Data HTTPS）：按 `{PMCID}.` 前缀列出对象并下载最新版本 PDF。对外契约不变（`process_pmcid(pmcid, doi) -> bool`、统一文件命名、源标签 "PMC OA Service"），并补齐速率限制与重试（与项目其他 NCBI/Europe PMC 客户端一致）。移除 tgz 包提取与 ftp→https 改写（新结构无压缩包）。
+
+### Fixed
+- 修复 PMC OA 渠道因官方接口停用而全部静默失败的问题（原接口实测返回 404，所有 PMC 文章只能回落 Europe PMC）。
+
 ## [0.1.6] - 2026-06-29
 
 ### Added

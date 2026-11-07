@@ -64,7 +64,7 @@ twine upload dist/*
 - **download_service** (`download_service.py`) - `execute_download_plan` 纯函数（plan → 实际下载）+ `download_from_unified_input` 组合 façade；CLI workflow 复用 `execute_download_plan`，不复刻 façade 逻辑
 - **LocalPDFStore** (`storage.py`) - 本地 PDF 存档抽象（`path_for / has / open_writer / list_records / cleanup_older_than / cache_info`）；`PDFDownloader` 通过注入持有，所有文件 IO 委托给它
 - **PDFDownloader** (`downloader.py`) - 单公开入口 `download_paper(record)`；内部按源策略 `_via_pmcid / _via_arxiv / _via_direct`
-- **pmc_oa_service** (`pmc_oa_service.py`) - PMC Open Access Web Service 的封装
+- **pmc_oa_service** (`pmc_oa_service.py`) - PMC Open Data Cloud Service（AWS Open Data）的封装；旧版 oa.fcgi 已停用
 - **UnifiedDownloadManager** (`manager.py`) - 并发下载管理器，只按下载计划中的论文记录执行下载
 - **PMCIDRetriever** (`pmcid.py`) - 批量 PMCID 获取，使用 ESummary API 优化
 - **Counter** (`counter.py`) - PMCID 统计分析，显示 PMC 比例

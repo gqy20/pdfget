@@ -30,20 +30,13 @@ class TestPMCOAIntegration:
         with (
             patch.object(downloader.store, "has", return_value=False),
             patch.object(downloader.pmc_oa_service, "process_pmcid") as mock_process,
-            patch.object(downloader.pmc_oa_service, "_query_oa_service") as mock_query,
-            patch.object(
-                downloader.pmc_oa_service, "_extract_download_links"
-            ) as mock_extract,
+            patch.object(downloader.pmc_oa_service, "_list_article_files") as mock_list,
             patch.object(downloader.pmc_oa_service, "_download_file") as mock_download,
         ):
             mock_process.return_value = True
-            mock_query.return_value.__enter__ = lambda x: x
-            mock_query.return_value.__exit__ = lambda x, *args: None
-            mock_extract.return_value = [
-                {
-                    "format": "pdf",
-                    "href": "https://ftp.ncbi.nlm.nih.gov/pub/pmc/oa_pdf/1d/5a/106863.PMC7927990.pdf",
-                }
+            mock_list.return_value = [
+                "PMC7927990.1/PMC7927990.1.xml",
+                "PMC7927990.1/PMC7927990.1.pdf",
             ]
             mock_download.return_value = True
 
@@ -53,9 +46,7 @@ class TestPMCOAIntegration:
             ):
                 mock_stat.return_value.st_size = 12345
 
-                result = downloader.download_paper(
-                    {"pmcid": pmcid, "doi": doi}
-                )
+                result = downloader.download_paper({"pmcid": pmcid, "doi": doi})
 
             assert result["success"] is True
             assert result["source"] == "PMC OA Service"
@@ -87,7 +78,7 @@ class TestPMCOAIntegration:
 
     @pytest.mark.network
     def test_real_pmc_oa_download(self, tmp_path):
-        """Live network test against PMC OA Service."""
+        """Live network test against PMC Open Data Cloud Service."""
         import requests
 
         session = requests.Session()
@@ -95,7 +86,7 @@ class TestPMCOAIntegration:
 
         downloader = PDFDownloader(str(tmp_path), session)
 
-        pmcid = "PMC7927990"
+        pmcid = "PMC7446157"
         doi = "10.1000/test.doi"
 
         result = downloader.download_paper({"pmcid": pmcid, "doi": doi})

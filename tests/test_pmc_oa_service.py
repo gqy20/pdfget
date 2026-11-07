@@ -1,20 +1,79 @@
 #!/usr/bin/env python3
 """
-测试 PMC OA Web Service 功能
+测试 PMC Open Data Cloud Service 功能
 
-这个测试文件遵循TDD原则，先写测试，再实现代码。
+PMC OA Web Service（oa.fcgi）已于 2026 年 8 月停用，
+本文件针对迁移后的 AWS Open Data HTTPS 渠道。
 """
 
-import xml.etree.ElementTree as ET
-from pathlib import Path
-from unittest.mock import Mock, mock_open, patch
+from unittest.mock import Mock, patch
 
 import pytest
 import requests
 
+from pdfget.filename import make_pdf_filename
+from pdfget.pmc_oa_service import PMCOAService
+
+# 真实 S3 ListObjectsV2 响应结构（参照 PMC7446157 的实际返回构造）
+LISTING_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+  <Name>pmc-oa-opendata</Name>
+  <Prefix>PMC7446157.</Prefix>
+  <KeyCount>5</KeyCount>
+  <MaxKeys>1000</MaxKeys>
+  <IsTruncated>false</IsTruncated>
+  <Contents>
+    <Key>PMC7446157.1/12916_2020_1690_MOESM1_ESM.docx</Key>
+  </Contents>
+  <Contents>
+    <Key>PMC7446157.1/PMC7446157.1.json</Key>
+  </Contents>
+  <Contents>
+    <Key>PMC7446157.1/PMC7446157.1.pdf</Key>
+  </Contents>
+  <Contents>
+    <Key>PMC7446157.1/PMC7446157.1.txt</Key>
+  </Contents>
+  <Contents>
+    <Key>PMC7446157.1/PMC7446157.1.xml</Key>
+  </Contents>
+</ListBucketResult>
+"""
+
+TRUNCATED_LISTING_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+  <Name>pmc-oa-opendata</Name>
+  <Prefix>PMC7446157.</Prefix>
+  <IsTruncated>true</IsTruncated>
+  <NextContinuationToken>token-abc</NextContinuationToken>
+  <Contents>
+    <Key>PMC7446157.1/PMC7446157.1.json</Key>
+  </Contents>
+</ListBucketResult>
+"""
+
+SECOND_PAGE_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+  <Name>pmc-oa-opendata</Name>
+  <Prefix>PMC7446157.</Prefix>
+  <IsTruncated>false</IsTruncated>
+  <Contents>
+    <Key>PMC7446157.2/PMC7446157.2.pdf</Key>
+  </Contents>
+</ListBucketResult>
+"""
+
+
+def _mock_listing_response(xml_text: str) -> Mock:
+    """构造 200 的 S3 列表响应 mock"""
+    response = Mock(spec=requests.Response)
+    response.status_code = 200
+    response.text = xml_text
+    return response
+
 
 class TestPMCOAService:
-    """测试 PMCOAService 类 - 我们需要实现的类"""
+    """测试 PMCOAService 类（PMC Open Data 后端）"""
 
     @pytest.fixture
     def session(self):
@@ -26,410 +85,269 @@ class TestPMCOAService:
         """创建临时目录"""
         return tmp_path / "pdfs"
 
+    # ------------------------------------------------------------------
+    # 初始化
+    # ------------------------------------------------------------------
+
     def test_init(self, session, tmp_dir):
-        """
-        测试: PMCOAService 初始化
-
-        测试目标：
-        - 创建 PMCOAService 实例
-        - 确保输出目录被创建
-        """
-        # 这个测试会在我们实现 PMCOAService 类后启用
-        from pdfget.pmc_oa_service import PMCOAService
-
-        # 确保目录不存在
+        """初始化：创建实例、确保输出目录存在、记录 Open Data 基地址"""
         assert not tmp_dir.exists()
 
-        # 创建实例
         service = PMCOAService(str(tmp_dir), session)
 
-        # 验证属性
         assert service.output_dir == tmp_dir
         assert service.session == session
-        assert (
-            service.oa_service_url
-            == "https://www.ncbi.nlm.nih.gov/pmc/utils/oa/oa.fcgi"
-        )
-
-        # 验证目录被创建
+        assert service.open_data_base_url == "https://pmc-oa-opendata.s3.amazonaws.com"
         assert tmp_dir.exists()
 
-    def test_query_oa_service_success(self):
-        """
-        测试: 成功查询 OA service
+    # ------------------------------------------------------------------
+    # _list_article_files
+    # ------------------------------------------------------------------
 
-        测试目标：
-        - 发送HTTP请求到OA service
-        - 解析XML响应
-        - 返回Element对象
-        """
-        from pdfget.pmc_oa_service import PMCOAService
+    def test_list_article_files_success(self, session, tmp_dir):
+        """成功列出文章文件 key，请求带尾点锚定前缀"""
+        service = PMCOAService(str(tmp_dir), session)
+        session.get.return_value = _mock_listing_response(LISTING_XML)
 
-        # 创建模拟的 session 和响应
-        session = Mock(spec=requests.Session)
-        mock_response = Mock()
-        mock_response.status_code = 200
-        mock_response.text = """<?xml version="1.0" encoding="UTF-8"?>
-<OA>
-    <responseDate>2025-12-09 02:00:00</responseDate>
-    <request id="PMC7446157">https://www.ncbi.nlm.nih.gov/pmc/utils/oa/oa.fcgi?id=PMC7446157</request>
-    <records returned-count="1" total-count="1">
-        <record id="PMC7446157" citation="BMC Med. 2020 Aug 25; 18:225" license="CC BY" retracted="no">
-            <link format="tgz" updated="2024-03-28 17:25:11" href="ftp://ftp.ncbi.nlm.nih.gov/pub/pmc/oa_package/59/36/PMC7446157.tar.gz" />
-        </record>
-    </records>
-</OA>"""
-        session.get.return_value = mock_response
+        keys = service._list_article_files("PMC7446157")
 
-        # 创建服务实例
-        service = PMCOAService("/tmp", session)
-
-        # 执行查询
-        result = service._query_oa_service("PMC7446157")
-
-        # 验证结果
-        assert result is not None
-        assert isinstance(result, ET.Element)
-        assert result.tag == "OA"
-
-        # 验证请求参数
-        session.get.assert_called_once_with(
-            "https://www.ncbi.nlm.nih.gov/pmc/utils/oa/oa.fcgi?id=PMC7446157",
-            timeout=30,
-        )
-
-    def test_query_oa_service_http_error(self):
-        """
-        测试: OA service HTTP 错误
-
-        测试目标：
-        - 处理HTTP错误状态码
-        - 返回 None
-        """
-        from pdfget.pmc_oa_service import PMCOAService
-
-        session = Mock(spec=requests.Session)
-        mock_response = Mock()
-        mock_response.status_code = 404
-        session.get.return_value = mock_response
-
-        service = PMCOAService("/tmp", session)
-        result = service._query_oa_service("PMC7446157")
-
-        assert result is None
-
-    def test_extract_download_links_pdf_only(self):
-        """
-        测试: 提取 PDF 下载链接
-
-        测试目标：
-        - 解析XML中的PDF链接
-        - 将FTP转换为HTTPS
-        - 返回链接信息
-        """
-        from pdfget.pmc_oa_service import PMCOAService
-
-        session = Mock(spec=requests.Session)
-        service = PMCOAService("/tmp", session)
-
-        xml_content = """<?xml version="1.0" encoding="UTF-8"?>
-<OA>
-    <records>
-        <record id="PMC7927990">
-            <link format="pdf" updated="2021-03-03 14:52:19" href="ftp://ftp.ncbi.nlm.nih.gov/pub/pmc/oa_pdf/1d/5a/106863.PMC7927990.pdf" />
-        </record>
-    </records>
-</OA>"""
-        root = ET.fromstring(xml_content)
-
-        links = service._extract_download_links(root)
-
-        assert len(links) == 1
-        assert links[0]["format"] == "pdf"
-        assert (
-            links[0]["href"]
-            == "https://ftp.ncbi.nlm.nih.gov/pub/pmc/oa_pdf/1d/5a/106863.PMC7927990.pdf"
-        )
-        assert links[0]["updated"] == "2021-03-03 14:52:19"
-
-    def test_extract_download_links_tgz_only(self):
-        """
-        测试: 提取 tar.gz 下载链接
-
-        测试目标：
-        - 解析XML中的tar.gz链接
-        - 将FTP转换为HTTPS
-        """
-        from pdfget.pmc_oa_service import PMCOAService
-
-        session = Mock(spec=requests.Session)
-        service = PMCOAService("/tmp", session)
-
-        xml_content = """<?xml version="1.0" encoding="UTF-8"?>
-<OA>
-    <records>
-        <record id="PMC7446157">
-            <link format="tgz" updated="2024-03-28 17:25:11" href="ftp://ftp.ncbi.nlm.nih.gov/pub/pmc/oa_package/59/36/PMC7446157.tar.gz" />
-        </record>
-    </records>
-</OA>"""
-        root = ET.fromstring(xml_content)
-
-        links = service._extract_download_links(root)
-
-        assert len(links) == 1
-        assert links[0]["format"] == "tgz"
-        assert (
-            links[0]["href"]
-            == "https://ftp.ncbi.nlm.nih.gov/pub/pmc/oa_package/59/36/PMC7446157.tar.gz"
-        )
-
-    def test_extract_download_links_not_open_access(self):
-        """
-        测试: 非开放获取文章
-
-        测试目标：
-        - 识别OA service错误响应
-        - 返回空列表
-        """
-        from pdfget.pmc_oa_service import PMCOAService
-
-        session = Mock(spec=requests.Session)
-        service = PMCOAService("/tmp", session)
-
-        xml_content = """<?xml version="1.0" encoding="UTF-8"?>
-<OA>
-    <error code="idIsNotOpenAccess">identifier 'PMC8026279' is not Open Access</error>
-</OA>"""
-        root = ET.fromstring(xml_content)
-
-        links = service._extract_download_links(root)
-
-        assert len(links) == 0
-
-    def test_download_file_success(self):
-        """
-        测试: 成功下载文件
-
-        测试目标：
-        - 发送GET请求
-        - 流式保存文件
-        - 创建必要的目录
-        """
-        from pdfget.pmc_oa_service import PMCOAService
-
-        session = Mock(spec=requests.Session)
-        service = PMCOAService("/tmp", session)
-
-        # 模拟响应
-        mock_response = Mock()
-        mock_response.iter_content.return_value = [
-            b"pdf content chunk 1",
-            b"pdf content chunk 2",
+        assert keys == [
+            "PMC7446157.1/12916_2020_1690_MOESM1_ESM.docx",
+            "PMC7446157.1/PMC7446157.1.json",
+            "PMC7446157.1/PMC7446157.1.pdf",
+            "PMC7446157.1/PMC7446157.1.txt",
+            "PMC7446157.1/PMC7446157.1.xml",
         ]
-        mock_response.raise_for_status.return_value = None
-        session.get.return_value = mock_response
 
-        # 模拟文件保存
-        output_path = "/tmp/test.pdf"
+        session.get.assert_called_once()
+        params = session.get.call_args.kwargs["params"]
+        assert params["list-type"] == "2"
+        # 尾点锚定：避免 PMC7446157 误匹配 PMC74461570
+        assert params["prefix"] == "PMC7446157."
+        assert params["max-keys"] == "1000"
+
+    def test_list_article_files_http_error(self, session, tmp_dir):
+        """HTTP 错误（不可重试状态码）返回空列表"""
+        service = PMCOAService(str(tmp_dir), session)
+
+        error = requests.HTTPError("500 Server Error")
+        error.response = Mock(spec=requests.Response)
+        error.response.status_code = 500
+
+        response = _mock_listing_response(LISTING_XML)
+        response.raise_for_status = Mock(side_effect=error)
+        session.get.return_value = response
+
+        assert service._list_article_files("PMC7446157") == []
+
+    @pytest.mark.usefixtures("fast_sleep")
+    def test_list_article_files_network_error(self, session, tmp_dir):
+        """网络异常经重试后仍失败，返回空列表"""
+        service = PMCOAService(str(tmp_dir), session)
+        session.get.side_effect = requests.ConnectionError("connection refused")
+
+        assert service._list_article_files("PMC7446157") == []
+        assert session.get.call_count >= 2
+
+    def test_list_article_files_parse_error(self, session, tmp_dir):
+        """XML 解析失败返回空列表"""
+        service = PMCOAService(str(tmp_dir), session)
+        session.get.return_value = _mock_listing_response("<not-xml")
+
+        assert service._list_article_files("PMC7446157") == []
+
+    def test_list_article_files_empty_listing(self, session, tmp_dir):
+        """无匹配 key（文章不在 OA 子集）返回空列表"""
+        empty_xml = """<?xml version="1.0" encoding="UTF-8"?>
+        <ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+          <Name>pmc-oa-opendata</Name>
+          <KeyCount>0</KeyCount>
+          <IsTruncated>false</IsTruncated>
+        </ListBucketResult>
+        """
+        service = PMCOAService(str(tmp_dir), session)
+        session.get.return_value = _mock_listing_response(empty_xml)
+
+        assert service._list_article_files("PMC9999999") == []
+
+    @pytest.mark.usefixtures("fast_sleep")
+    def test_list_article_files_pagination(self, session, tmp_dir):
+        """IsTruncated 时跟随 continuation token 翻页并合并结果"""
+        service = PMCOAService(str(tmp_dir), session)
+        session.get.side_effect = [
+            _mock_listing_response(TRUNCATED_LISTING_XML),
+            _mock_listing_response(SECOND_PAGE_XML),
+        ]
+
+        keys = service._list_article_files("PMC7446157")
+
+        assert keys == [
+            "PMC7446157.1/PMC7446157.1.json",
+            "PMC7446157.2/PMC7446157.2.pdf",
+        ]
+        assert session.get.call_count == 2
+        second_params = session.get.call_args_list[1].kwargs["params"]
+        assert second_params["continuation-token"] == "token-abc"
+
+    # ------------------------------------------------------------------
+    # _select_pdf_key
+    # ------------------------------------------------------------------
+
+    def test_select_pdf_key_prefers_highest_version(self):
+        """多版本时按版本号数字取最大（.10 > .9 > .2 > .1，非字典序）"""
+        keys = [
+            "PMC10009416.1/PMC10009416.1.pdf",
+            "PMC10009416.10/PMC10009416.10.pdf",
+            "PMC10009416.2/PMC10009416.2.pdf",
+            "PMC10009416.9/PMC10009416.9.pdf",
+        ]
+        assert PMCOAService._select_pdf_key(keys) == "PMC10009416.10/PMC10009416.10.pdf"
+
+    def test_select_pdf_key_ignores_non_pdf(self):
+        """只考虑 .pdf 结尾的 key"""
+        keys = [
+            "PMC7446157.1/PMC7446157.1.json",
+            "PMC7446157.1/PMC7446157.1.txt",
+            "PMC7446157.1/PMC7446157.1.xml",
+        ]
+        assert PMCOAService._select_pdf_key(keys) is None
+
+    def test_select_pdf_key_falls_back_to_version_zero(self):
+        """无法解析版本号的 key 视为版本 0，仍可被选中"""
+        keys = ["unknown-prefix/article.pdf"]
+        assert PMCOAService._select_pdf_key(keys) == "unknown-prefix/article.pdf"
+
+    # ------------------------------------------------------------------
+    # _download_file
+    # ------------------------------------------------------------------
+
+    def test_download_file_success(self, session, tmp_dir):
+        """流式写入文件内容"""
+        service = PMCOAService(str(tmp_dir), session)
+
+        response = Mock(spec=requests.Response)
+        response.iter_content.return_value = [b"%PDF-1.4 ", b"body"]
+        with patch.object(service, "_fetch_file", return_value=response):
+            output_path = tmp_dir / "out.pdf"
+            result = service._download_file(
+                "https://pmc-oa-opendata.s3.amazonaws.com/x.pdf",
+                str(output_path),
+                "PDF for test",
+            )
+
+        assert result is True
+        assert output_path.read_bytes() == b"%PDF-1.4 body"
+
+    def test_download_file_http_error(self, session, tmp_dir):
+        """下载请求 HTTP 错误返回 False"""
+        service = PMCOAService(str(tmp_dir), session)
+
+        error = requests.HTTPError("404 Client Error")
+        error.response = Mock(spec=requests.Response)
+        error.response.status_code = 404
+
+        with patch.object(service, "_fetch_file", side_effect=error):
+            result = service._download_file(
+                "https://example.com/x.pdf", str(tmp_dir / "x.pdf")
+            )
+
+        assert result is False
+
+    def test_download_file_os_error(self, session, tmp_dir):
+        """写盘失败返回 False"""
+        service = PMCOAService(str(tmp_dir), session)
+
+        response = Mock(spec=requests.Response)
+        response.iter_content.return_value = [b"%PDF-1.4"]
         with (
-            patch("builtins.open", mock_open()) as mock_file,
-            patch.object(Path, "mkdir"),
+            patch.object(service, "_fetch_file", return_value=response),
+            patch("builtins.open", side_effect=OSError("disk full")),
         ):
-            result = service._download_file("https://example.com/file.pdf", output_path)
+            result = service._download_file(
+                "https://example.com/x.pdf", str(tmp_dir / "x.pdf")
+            )
 
-            assert result is True
-            mock_file.assert_called_once_with(output_path, "wb")
-            # 验证写入内容
-            mock_file().write.assert_any_call(b"pdf content chunk 1")
-            mock_file().write.assert_any_call(b"pdf content chunk 2")
+        assert result is False
 
-    def test_process_pmcid_with_pdf(self):
-        """
-        测试: 处理有 PDF 格式的 PMCID
+    # ------------------------------------------------------------------
+    # process_pmcid
+    # ------------------------------------------------------------------
 
-        测试目标：
-        - 查询OA service
-        - 下载PDF
-        - 使用安全的文件名
-        """
-        from pdfget.pmc_oa_service import PMCOAService
-
-        session = Mock(spec=requests.Session)
-        service = PMCOAService("/tmp", session)
-
-        # 模拟完整的流程
-        mock_xml = """<?xml version="1.0" encoding="UTF-8"?>
-<OA>
-    <records>
-        <record id="PMC7927990">
-            <link format="pdf" href="ftp://ftp.ncbi.nlm.nih.gov/pub/pmc/oa_pdf/1d/5a/106863.PMC7927990.pdf" />
-        </record>
-    </records>
-</OA>"""
+    def test_process_pmcid_success(self, session, tmp_dir):
+        """正常路径：选最新版 PDF，下载到规范命名路径"""
+        service = PMCOAService(str(tmp_dir), session)
+        keys = [
+            "PMC7446157.1/PMC7446157.1.json",
+            "PMC7446157.1/PMC7446157.1.pdf",
+            "PMC7446157.1/PMC7446157.1.xml",
+            "PMC7446157.2/PMC7446157.2.pdf",
+        ]
 
         with (
-            patch.object(service, "_query_oa_service") as mock_query,
+            patch.object(
+                service, "_list_article_files", return_value=keys
+            ) as mock_list,
+            patch.object(service, "_download_file", return_value=True) as mock_download,
+        ):
+            result = service.process_pmcid("PMC7446157", "10.1186/s12916-020-01690-4")
+
+        assert result is True
+        mock_list.assert_called_once_with("PMC7446157")
+
+        url, output_path, description = mock_download.call_args.args
+        assert url == (
+            "https://pmc-oa-opendata.s3.amazonaws.com/PMC7446157.2/PMC7446157.2.pdf"
+        )
+        assert output_path == str(
+            tmp_dir / make_pdf_filename("PMC7446157", "10.1186/s12916-020-01690-4")
+        )
+        assert description == "PDF for PMC7446157"
+
+    def test_process_pmcid_no_files(self, session, tmp_dir):
+        """列目录为空（文章不存在/不在 OA 子集）返回 False"""
+        service = PMCOAService(str(tmp_dir), session)
+
+        with (
+            patch.object(service, "_list_article_files", return_value=[]),
             patch.object(service, "_download_file") as mock_download,
         ):
-            mock_query.return_value = ET.fromstring(mock_xml)
-            mock_download.return_value = True
+            assert service.process_pmcid("PMC9999999") is False
+        mock_download.assert_not_called()
 
-            result = service.process_pmcid("PMC7927990", doi="10.1000/test.doi")
-
-            assert result is True
-            mock_download.assert_called_once()
-
-            # 验证文件名
-            call_args = mock_download.call_args
-            assert "PMC7927990" in call_args[0][1]  # 输出文件名包含PMCID
-
-    def test_process_pmcid_not_open_access(self):
-        """
-        测试: 处理非开放获取的 PMCID
-
-        测试目标：
-        - 识别非开放获取
-        - 不尝试下载
-        """
-        from pdfget.pmc_oa_service import PMCOAService
-
-        session = Mock(spec=requests.Session)
-        service = PMCOAService("/tmp", session)
-
-        mock_xml = """<?xml version="1.0" encoding="UTF-8"?>
-<OA>
-    <error code="idIsNotOpenAccess">identifier 'PMC8026279' is not Open Access</error>
-</OA>"""
+    def test_process_pmcid_no_pdf(self, session, tmp_dir):
+        """有文件但无 PDF key 返回 False（等价旧 idIsNotOpenAccess）"""
+        service = PMCOAService(str(tmp_dir), session)
+        keys = ["PMC7446157.1/PMC7446157.1.xml", "PMC7446157.1/PMC7446157.1.txt"]
 
         with (
-            patch.object(service, "_query_oa_service") as mock_query,
+            patch.object(service, "_list_article_files", return_value=keys),
             patch.object(service, "_download_file") as mock_download,
         ):
-            mock_query.return_value = ET.fromstring(mock_xml)
+            assert service.process_pmcid("PMC7446157") is False
+        mock_download.assert_not_called()
 
-            result = service.process_pmcid("PMC8026279")
+    def test_process_pmcid_download_failure(self, session, tmp_dir):
+        """下载失败返回 False"""
+        service = PMCOAService(str(tmp_dir), session)
+        keys = ["PMC7446157.1/PMC7446157.1.pdf"]
 
-            assert result is False
-            mock_download.assert_not_called()
+        with (
+            patch.object(service, "_list_article_files", return_value=keys),
+            patch.object(service, "_download_file", return_value=False),
+        ):
+            assert service.process_pmcid("PMC7446157") is False
 
-    def test_extract_pdf_from_tgz_selects_main_paper_by_nxml_match(self, tmp_path):
-        """
-        测试: 从 tar.gz 中提取 PDF 时，应选择与 .nxml 同名的正文 PDF，
-             而非第一个（可能是补充材料）。
-
-        复现 Issue #1 的场景：压缩包中第一个 PDF 是补充材料。
-        """
-        import io
-        import tarfile
-
-        from pdfget.pmc_oa_service import PMCOAService
-
-        session = Mock(spec=requests.Session)
-        service = PMCOAService(str(tmp_path), session)
-
-        # 构造一个模拟的 tar.gz，包含：
-        # - .nxml 正文文件: article.nxml
-        # - 第一个 PDF（补充材料）: supp_fig1.pdf
-        # - 第二个 PDF（正文）: article.pdf ← 应该选这个
-        buffer = io.BytesIO()
-        with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
-            for name in [b"article.nxml", b"supp_fig1.pdf", b"article.pdf"]:
-                info = tarfile.TarInfo(name=name.decode())
-                info.size = len(b"dummy content")
-                tar.addfile(info, io.BytesIO(b"dummy content"))
-
-        buffer.seek(0)
-        tgz_path = str(tmp_path / "test.tar.gz")
-        Path(tgz_path).write_bytes(buffer.getvalue())
-
-        result = service._extract_pdf_from_tgz(tgz_path, "PMC123", doi="10.1000/test")
-
-        assert result is not None
-        assert result.endswith("PMC123_101000test.pdf")  # 统一命名格式（选了 article.pdf）
-
-    def test_extract_pdf_from_tgz_fallback_to_first_when_no_nxml(self, tmp_path):
-        """
-        测试: 压缩包中没有 .nxml 文件时，回退到选择第一个 PDF。
-        """
-        import io
-        import tarfile
-
-        from pdfget.pmc_oa_service import PMCOAService
-
-        session = Mock(spec=requests.Session)
-        service = PMCOAService(str(tmp_path), session)
-
-        buffer = io.BytesIO()
-        with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
-            for name in [b"only_file.pdf", b"other.pdf"]:
-                info = tarfile.TarInfo(name=name.decode())
-                info.size = len(b"dummy")
-                tar.addfile(info, io.BytesIO(b"dummy"))
-
-        buffer.seek(0)
-        tgz_path = str(tmp_path / "test2.tar.gz")
-        Path(tgz_path).write_bytes(buffer.getvalue())
-
-        result = service._extract_pdf_from_tgz(tgz_path, "PMC456")
-
-        assert result is not None
-        assert result.endswith("PMC456.pdf")  # 无 DOI → 统一为 PMCID.pdf
-
-    def test_extract_pdf_from_tgz_no_matching_pdf_falls_back(self, tmp_path):
-        """
-        测试: 有 .nxml 但没有同名 PDF 时，回退到第一个 PDF。
-        """
-        import io
-        import tarfile
-
-        from pdfget.pmc_oa_service import PMCOAService
-
-        session = Mock(spec=requests.Session)
-        service = PMCOAService(str(tmp_path), session)
-
-        buffer = io.BytesIO()
-        with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
-            for name in [b"paper.nxml", b"unrelated.pdf", b"another.pdf"]:
-                info = tarfile.TarInfo(name=name.decode())
-                info.size = len(b"x")
-                tar.addfile(info, io.BytesIO(b"x"))
-
-        buffer.seek(0)
-        tgz_path = str(tmp_path / "test3.tar.gz")
-        Path(tgz_path).write_bytes(buffer.getvalue())
-
-        result = service._extract_pdf_from_tgz(tgz_path, "PMC789", doi="10.1000/x")
-
-        assert result is not None
-        assert result.endswith("PMC789_101000x.pdf")  # 统一命名格式（回退到第一个 PDF）
+    # ------------------------------------------------------------------
+    # 真实接口（集成）
+    # ------------------------------------------------------------------
 
     @pytest.mark.integration
-    def test_integration_real_api_call(self):
-        """
-        集成测试: 真实API调用
-
-        这个测试需要网络连接，可以用 -m "not integration" 跳过
-        """
-        from pdfget.pmc_oa_service import PMCOAService
-
-        # 使用真实的session（但这个测试可能因为网络问题失败）
+    def test_real_open_data_listing(self, tmp_dir):
+        """真实调用 S3 列目录：已知 OA 文章应含 PDF key"""
         session = requests.Session()
-        session.headers.update({"User-Agent": "test-pmc-oa-service/1.0"})
+        service = PMCOAService(str(tmp_dir), session)
 
-        service = PMCOAService("/tmp", session)
+        keys = service._list_article_files("PMC7446157")
 
-        # 测试一个已知开放获取的文章
-        xml_root = service._query_oa_service("PMC7927990")
-
-        assert xml_root is not None
-        assert xml_root.tag == "OA"
-
-        # 提取链接
-        links = service._extract_download_links(xml_root)
-        assert len(links) > 0
-
-        # 应该有PDF链接
-        pdf_links = [link for link in links if link["format"] == "pdf"]
-        assert len(pdf_links) > 0
-        assert pdf_links[0]["href"].startswith("https://ftp.ncbi.nlm.nih.gov")
+        assert keys, "真实 S3 列目录应返回非空 key 列表"
+        assert any(key.endswith(".pdf") for key in keys)

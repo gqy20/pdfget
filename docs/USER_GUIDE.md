@@ -325,9 +325,9 @@ pdfget -s "machine learning" -l 500 -e your-email@example.com -k your-api-key
 - 虽不是必需，但建议配置以获得更好的搜索性能
 
 **下载功能说明**：
-- PDF 下载不需要 API 密钥（使用公开的 PMC OA Service）
+- PDF 下载不需要 API 密钥（使用公开的 PMC Open Data Cloud Service）
 - 下载通过以下公开服务进行：
-  - PMC Open Access Web Service
+  - PMC Open Data（AWS Open Data，按 PMCID 下载最新版 PDF；旧版 PMC OA Web Service 已于 2026 年 8 月停用）
   - Europe PMC 直接下载链接
 - 只有 PubMed 搜索和 PMCID 获取需要使用 NCBI E-utilities API
 
