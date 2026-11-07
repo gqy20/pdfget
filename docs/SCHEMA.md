@@ -127,7 +127,7 @@
 - 后续重复条目标记为 `skipped`，`skip_reason=duplicate`
 - 重复来源会合并到保留条目的 `merged_sources`
 - DOI/PMID 会在计划阶段尝试解析为 PMCID，并记录 `resolved_by` / `resolved_from`
-- 未能解析为 PMCID 的 DOI 会继续尝试 Unpaywall / OpenAlex / Semantic Scholar 开放获取解析（可用 `PDFGET_OA_RESOLVER=0` 关闭；S2 源需 `PDFGET_S2_API_KEY`）；命中时注入 `pdf_url`，`strategy=direct_pdf`，`resolved_by` 记录 `unpaywall` / `openalex` 或 `semantic_scholar`
+- 未能解析为 PMCID 的 DOI 会继续尝试 Unpaywall / OpenAlex / Semantic Scholar 开放获取解析（可用 `PDFGET_OA_RESOLVER=0` 关闭；S2 源需 `PDFGET_S2_API_KEY`）；命中时注入 `pdf_url`，`strategy=direct_pdf`，`resolved_by` 记录 `unpaywall` / `openalex` / `semantic_scholar` 或 `biorxiv` / `medrxiv`（预印本源，仅 10.1101/10.64898 前缀 DOI 触发）
 - DOI/PMID 无法解析为下载路径时标记为 `skipped`，`skip_reason=unresolved_identifier`
 - 缺少可用标识符时标记为 `skipped`，`skip_reason=missing_identifier`
 - 有标识符但缺少 `pmcid`、`arxiv_id` 和 `pdf_url` 的条目标记为 `skipped`，`skip_reason=no_download_route`

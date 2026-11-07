@@ -15,6 +15,7 @@ import requests
 
 from .config import (
     OA_OPENALEX_RATE_LIMIT,
+    OA_PREPRINT_RATE_LIMIT,
     OA_QUERY_TIMEOUT,
     OA_S2_RATE_LIMIT,
     OA_UNPAYWALL_RATE_LIMIT,
@@ -67,6 +68,7 @@ class OAResolver:
         self._unpaywall_limiter = RateLimiter(rate_limit=OA_UNPAYWALL_RATE_LIMIT)
         self._openalex_limiter = RateLimiter(rate_limit=OA_OPENALEX_RATE_LIMIT)
         self._s2_limiter = RateLimiter(rate_limit=OA_S2_RATE_LIMIT)
+        self._preprint_limiter = RateLimiter(rate_limit=OA_PREPRINT_RATE_LIMIT)
         # 内存缓存：按归一化 DOI 记录命中与未命中，避免同一轮重复查询
         self._cache: dict[str, tuple[str, str] | None] = {}
 
@@ -128,6 +130,13 @@ class OAResolver:
             if url:
                 self.logger.debug(f"Semantic Scholar 命中: {doi} -> {url}")
                 return url, "semantic_scholar"
+
+        # bioRxiv 2026 起启用新前缀 10.64898；两个已知预印本前缀之外的 DOI 不触发
+        if doi.startswith(("10.1101/", "10.64898/")):
+            preprint = self._query_preprint(doi)
+            if preprint:
+                self.logger.debug(f"预印本命中: {doi} -> {preprint[0]}")
+                return preprint
 
         return None
 
@@ -204,6 +213,40 @@ class OAResolver:
             return candidate if candidate.startswith("http") else None
         except Exception as e:
             self.logger.debug(f"Semantic Scholar 查询异常 ({doi}): {e}")
+            return None
+
+    def _query_preprint(self, doi: str) -> tuple[str, str] | None:
+        """bioRxiv/medRxiv 预印本解析（仅 10.1101 前缀 DOI 到达这里）。
+
+        details 端点返回 ``collection``（含全部版本），取最新版本的
+        version 号构造标准 PDF 直链；bioRxiv 未命中时降级 medRxiv。
+        """
+        for server in ("biorxiv", "medrxiv"):
+            url = self._preprint_pdf_url(doi, server)
+            if url:
+                return url, server
+        return None
+
+    def _preprint_pdf_url(self, doi: str, server: str) -> str | None:
+        self._preprint_limiter.wait_for_rate_limit()
+        try:
+            response = self._make_request_with_retry(
+                url=f"https://api.biorxiv.org/details/{server}/{doi}",
+                timeout=OA_QUERY_TIMEOUT,
+                max_retries=1,
+            )
+            if not response or response.status_code != 200:
+                self.logger.debug(f"{server} 无结果 ({doi})")
+                return None
+            data = response.json()
+            collection = data.get("collection") or [] if isinstance(data, dict) else []
+            if not collection:
+                return None
+            version = str(collection[-1].get("version") or "1")
+            host = "www.biorxiv.org" if server == "biorxiv" else "www.medrxiv.org"
+            return f"https://{host}/content/{doi}v{version}.full.pdf"
+        except Exception as e:
+            self.logger.debug(f"预印本解析异常 ({doi}/{server}): {e}")
             return None
 
     # ------------------------------------------------------------------

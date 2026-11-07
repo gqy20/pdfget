@@ -362,3 +362,91 @@ class TestSemanticScholar:
         )
         # 前两源直接 200-无OA，S2 429
         assert resolver.resolve_oa_pdfs(["10.1000/rate"]) == {}
+
+
+class TestPreprint:
+    """bioRxiv/medRxiv 预印本源（仅 10.1101 前缀 DOI）"""
+
+    def _details(self, server: str, version: str = "2"):
+        resp = Mock(spec=requests.Response)
+        resp.status_code = 200
+        resp.json.return_value = {
+            "messages": [{"status": "ok"}],
+            "collection": [
+                {"version": "1", "doi": "10.1101/x"},
+                {"version": version, "doi": "10.1101/x"},
+            ],
+        }
+        return resp
+
+    def test_non_preprint_doi_skips_preprint_queries(self):
+        """非 10.1101 前缀完全不触发预印本查询"""
+        session = Mock(spec=requests.Session)
+        miss = Mock(spec=requests.Response)
+        miss.status_code = 404
+        session.get.return_value = miss
+
+        resolver = OAResolver(session=session, email="t@e.com", s2_api_key="")
+        resolver._preprint_limiter = Mock()
+        resolver.resolve_oa_pdfs(["10.1000/normal"])
+
+        assert resolver._preprint_limiter.wait_for_rate_limit.call_count == 0
+
+    def test_new_biorxiv_prefix_triggers(self):
+        """bioRxiv 2026 新 DOI 前缀 10.64898 同样触发预印本查询"""
+        session = Mock(spec=requests.Session)
+        details = Mock(spec=requests.Response)
+        details.status_code = 200
+        details.json.return_value = {
+            "collection": [{"version": "2", "doi": "10.64898/x"}]
+        }
+        session.get.return_value = details
+
+        resolver = OAResolver(session=session, email="t@e.com", s2_api_key="")
+        results = resolver.resolve_oa_pdfs(["10.64898/2026.10.25.761658"])
+
+        entry = results["10.64898/2026.10.25.761658"]
+        assert entry[1] == "biorxiv"
+        assert "10.64898/2026.10.25.761658v2.full.pdf" in entry[0]
+
+    def test_biorxiv_hit_uses_latest_version(self):
+        session = Mock(spec=requests.Session)
+        session.get.return_value = self._details("biorxiv", version="3")
+
+        resolver = OAResolver(session=session, email="t@e.com", s2_api_key="")
+        results = resolver.resolve_oa_pdfs(["10.1101/2025.08.18.670855"])
+
+        assert results == {
+            "10.1101/2025.08.18.670855": (
+                "https://www.biorxiv.org/content/10.1101/2025.08.18.670855v3.full.pdf",
+                "biorxiv",
+            )
+        }
+
+    def test_medrxiv_fallback(self):
+        """bioRxiv 404 时降级 medRxiv"""
+        session = Mock(spec=requests.Session)
+        miss = Mock(spec=requests.Response)
+        miss.status_code = 404
+        hit = self._details("medrxiv", version="2")
+        # 调用序列：Unpaywall → OpenAlex → biorxiv → medrxiv
+        session.get.side_effect = [miss, miss, miss, hit]
+
+        resolver = OAResolver(session=session, email="t@e.com", s2_api_key="")
+        results = resolver.resolve_oa_pdfs(["10.1101/2025.01.01.111111"])
+
+        assert results == {
+            "10.1101/2025.01.01.111111": (
+                "https://www.medrxiv.org/content/10.1101/2025.01.01.111111v2.full.pdf",
+                "medrxiv",
+            )
+        }
+
+    def test_both_servers_miss(self):
+        session = Mock(spec=requests.Session)
+        miss = Mock(spec=requests.Response)
+        miss.status_code = 404
+        session.get.return_value = miss
+
+        resolver = OAResolver(session=session, email="t@e.com", s2_api_key="")
+        assert resolver.resolve_oa_pdfs(["10.1101/2025.01.01.222222"]) == {}
