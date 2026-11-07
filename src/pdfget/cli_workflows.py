@@ -546,7 +546,7 @@ def run_search_workflow(
         emit_failed_dois(logger, results, args.o, plan_entries=plan["entries"])
         return
 
-    if args.S == "arxiv":
+    if args.S in ("arxiv", "openalex"):
         papers = fetcher.search_papers(args.s, limit=args.l, source=args.S)
         if not papers:
             logger.error("未找到匹配的文献")

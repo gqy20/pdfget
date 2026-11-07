@@ -153,9 +153,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("-v", action="store_true", help="详细输出")
     parser.add_argument(
         "-S",
-        choices=["pubmed", "europe_pmc", "arxiv", "both", "all"],
+        choices=["pubmed", "europe_pmc", "arxiv", "openalex", "both", "all"],
         default=DEFAULT_SOURCE,
-        help=f"数据源（默认: {DEFAULT_SOURCE}）",
+        help=f"数据源（默认: {DEFAULT_SOURCE}；openalex 为全学科语义搜索）",
     )
     parser.add_argument(
         "--format",

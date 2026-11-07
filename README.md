@@ -193,6 +193,7 @@ uv run pdfget -s "machine learning" -l 20
 - `-S pubmed` - PubMed（默认）
 - `-S europe_pmc` - Europe PMC
 - `-S arxiv` - arXiv
+- `-S openalex` - OpenAlex（全学科 2.5 亿+ 索引，语义搜索；结果带 PMCID 的直接走 PMC 下载路由）
 - `-S both` - 同时使用 PubMed + Europe PMC
 - `-S all` - 同时使用 PubMed + Europe PMC + arXiv
 

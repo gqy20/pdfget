@@ -16,6 +16,19 @@
 
 ## 高级检索语法
 
+## OpenAlex 全学科搜索
+
+```bash
+# 全学科语义搜索（不限生物医学）
+pdfget -s "vision transformer" -S openalex -l 30
+pdfget -s "CRISPR base editing" -S openalex -l 20 -d
+```
+
+- OpenAlex 是全学科开放学术索引（2.5 亿+ 条），支持自然语言语义匹配
+- 结果中带 PMCID 的记录自动走 PMC 下载路由；DOI 记录自动进入
+  Unpaywall/OpenAlex/预印本 解析链
+- `-S all` / `-S both` 的语义保持不变（不含 OpenAlex）
+
 ## arXiv 搜索与下载
 
 PDFGet 现在支持 `-S arxiv`，可以直接从 arXiv 搜索并下载 PDF。

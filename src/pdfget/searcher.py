@@ -70,7 +70,7 @@ class PaperSearcher(NCBIBaseModule):
         if effective_source == "all":
             include = include_arxiv if include_arxiv is not None else True
             return self._combined(query, limit, include_arxiv=include)
-        if effective_source in {"pubmed", "europe_pmc", "arxiv"}:
+        if effective_source in {"pubmed", "europe_pmc", "arxiv", "openalex"}:
             return self._single_source(query, limit, effective_source, require_pmcid=require_pmcid)
 
         self.logger.warning(
@@ -136,6 +136,9 @@ class PaperSearcher(NCBIBaseModule):
         if source == "arxiv":
             self.logger.info(f"Searching papers (arXiv): {query}")
             return self._search_arxiv_api(query, limit)
+        if source == "openalex":
+            self.logger.info(f"Searching papers (OpenAlex): {query}")
+            return self._search_openalex_api(query, limit)
         self.logger.warning(f"single_source fell through: {source}")
         return []
 
@@ -350,6 +353,89 @@ class PaperSearcher(NCBIBaseModule):
         except Exception as e:
             self.logger.error(f"Europe PMC search error: {str(e)}")
             return []
+
+    def _search_openalex_api(
+        self, query: str, limit: int = 50
+    ) -> list[dict[str, Any]]:
+        """OpenAlex works 搜索（官方免费 API）：语义匹配 + cursor 翻页。
+
+        结果里带 PMCID 的记录可直接走 PMC 下载路由；DOI 记录在计划期
+        自动进入 PMCID→OA 解析链。
+        """
+        papers: list[dict[str, Any]] = []
+        cursor = "*"
+        per_page = min(max(limit, 1), 200)
+        try:
+            while len(papers) < limit:
+                params = {
+                    "search": query,
+                    "per-page": per_page,
+                    "cursor": cursor,
+                }
+                if self.email:
+                    params["mailto"] = self.email
+                self._rate_limit()
+                response = self.session.get(
+                    "https://api.openalex.org/works",
+                    params=params,
+                    timeout=self.config["timeouts"]["request"],
+                )
+                if response.status_code != 200:
+                    self.logger.warning(
+                        f"OpenAlex 搜索失败: HTTP {response.status_code}"
+                    )
+                    break
+                data = response.json()
+                results = data.get("results") or []
+                for work in results:
+                    raw = self._openalex_work_to_raw(work)
+                    if raw:
+                        papers.append(self._normalize_paper_data(raw, "openalex"))
+                next_cursor = (data.get("meta") or {}).get("next_cursor")
+                if not next_cursor or not results:
+                    break
+                cursor = next_cursor
+                time.sleep(0.1)
+            return papers[:limit]
+        except requests.exceptions.Timeout:
+            self.logger.error("OpenAlex search timed out")
+            return []
+        except (requests.exceptions.RequestException, ValueError) as e:
+            self.logger.error(f"OpenAlex search failed: {str(e)}")
+            return []
+
+    @staticmethod
+    def _openalex_work_to_raw(work: dict[str, Any]) -> dict[str, Any] | None:
+        """把 OpenAlex work 对象压成内部 raw 记录；无任何标识符时丢弃。"""
+        ids = work.get("ids") or {}
+        pmid = str(ids.get("pmid") or "")
+        if pmid.startswith("https://pubmed.ncbi.nlm.nih.gov/"):
+            pmid = pmid.rsplit("/", 1)[-1]
+        pmcid = str(ids.get("pmcid") or "")
+        doi = str(work.get("doi") or "")
+        if doi.lower().startswith("https://doi.org/"):
+            doi = doi[len("https://doi.org/") :]
+        if not doi and not pmcid and not pmid:
+            return None
+        authors = [
+            str(authorship.get("author", {}).get("display_name") or "")
+            for authorship in work.get("authorships") or []
+        ]
+        primary = work.get("primary_location") or {}
+        journal = str((primary.get("source") or {}).get("display_name") or "")
+        return {
+            "pmid": pmid,
+            "doi": doi,
+            "title": str(work.get("display_name") or ""),
+            "authors": [a for a in authors if a],
+            "journal": journal,
+            "year": work.get("publication_year") or "",
+            "published_at": "",
+            "abstract": "",
+            "pmcid": pmcid,
+            "inPMC": "",
+            "source": "openalex",
+        }
 
     def _search_arxiv_api(
         self, query: str, limit: int = 50
