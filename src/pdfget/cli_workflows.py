@@ -123,9 +123,7 @@ class ResumeWorkflowArgs(CommonWorkflowArgs, Protocol):
     resume: str
 
 
-def log_download_stats(
-    logger: Logger, results: list[DownloadResult]
-) -> dict[str, int]:
+def log_download_stats(logger: Logger, results: list[DownloadResult]) -> dict[str, int]:
     """Log download statistics and return the summary."""
     success_count = sum(1 for r in results if r.get("success"))
     pdf_count = sum(1 for r in results if r.get("path"))
@@ -200,7 +198,9 @@ def log_download_plan(logger: Logger, plan: DownloadPlan) -> None:
         1 for entry in plan["entries"] if entry.get("skip_reason") == "duplicate"
     )
     no_route_count = sum(
-        1 for entry in plan["entries"] if entry.get("skip_reason") == "no_download_route"
+        1
+        for entry in plan["entries"]
+        if entry.get("skip_reason") == "no_download_route"
     )
     logger.info(
         f"\n下载计划: 总计 {plan['total']}，可下载 {plan['ready']}，跳过 {plan['skipped']}"
@@ -275,7 +275,9 @@ def display_search_results(logger: Logger, papers: list[dict[str, Any]]) -> None
         logger.info(f"   可下载: {'是' if is_downloadable(paper) else '否'}")
 
 
-def save_search_results(output_dir: str, query: str, papers: list[dict[str, Any]]) -> Path:
+def save_search_results(
+    output_dir: str, query: str, papers: list[dict[str, Any]]
+) -> Path:
     """Save search results to a timestamped JSON file."""
     path = Path(output_dir) / f"search_results_{int(time.time())}.json"
     save_json(path, build_search_payload(query, papers))
@@ -293,7 +295,11 @@ def emit_search_results(
 ) -> Path:
     """Render search results for humans and save a schema-first payload."""
     if output_format == "json" and stream_output:
-        print(json.dumps(build_search_payload(query, papers), ensure_ascii=False, indent=2))
+        print(
+            json.dumps(
+                build_search_payload(query, papers), ensure_ascii=False, indent=2
+            )
+        )
     else:
         display_search_results(logger, papers)
 
@@ -466,10 +472,14 @@ def run_search_workflow(
             download_manager = download_manager_cls(
                 fetcher=fetcher,
                 max_workers=args.t,
-                base_delay=args.delay if args.delay is not None else DOWNLOAD_BASE_DELAY,
+                base_delay=(
+                    args.delay if args.delay is not None else DOWNLOAD_BASE_DELAY
+                ),
                 source_priority=parse_source_priority(args.source_priority),
             )
-            results = download_manager.download_batch(downloadable_papers, timeout=TIMEOUT)
+            results = download_manager.download_batch(
+                downloadable_papers, timeout=TIMEOUT
+            )
             log_download_stats(logger, results)
         else:
             logger.info("没有可下载文献，已将跳过原因写入运行报告")
@@ -667,9 +677,7 @@ def _ablesci_client_or_none(
     return client
 
 
-def _collect_dois_from_input(
-    input_value: str, column: str | None
-) -> list[str]:
+def _collect_dois_from_input(input_value: str, column: str | None) -> list[str]:
     """复用统一输入解析，从 CSV/标识符串中提取 DOI（保序去重）。"""
     input_type = detect_input_type(input_value)
     if input_type == "invalid":
@@ -680,9 +688,7 @@ def _collect_dois_from_input(
             try:
                 detected = auto_detect_column(input_value)
             except Exception as exc:
-                raise ValueError(
-                    f"无法自动检测CSV列名: {input_value} ({exc})"
-                ) from exc
+                raise ValueError(f"无法自动检测CSV列名: {input_value} ({exc})") from exc
         identifiers = read_identifier_values_from_csv(input_value, detected)
     else:
         identifiers = parse_identifier_string(input_value)
@@ -774,15 +780,25 @@ def run_ablesci_submit_workflow(
 
     state = load_state(args.o)
     assists = state["assists"]
+    store = LocalPDFStore(args.o)
 
     def _already_tracked(doi: str) -> bool:
         entry = assists.get(doi)
-        return bool(entry) and (entry_is_active(entry) or entry.get("status") == "collected")
+        return bool(entry) and (
+            entry_is_active(entry) or entry.get("status") == "collected"
+        )
 
-    todo = [doi for doi in dois if not _already_tracked(doi)]
-    already = len(dois) - len(todo)
-    if already:
-        logger.info(f"跳过 {already} 个已在跟踪中的求助")
+    def _already_have_pdf(doi: str) -> bool:
+        # 已下载到的文献不再发求助，避免浪费积分
+        return store.has({"pmcid": "", "doi": doi})
+
+    tracked = [doi for doi in dois if _already_tracked(doi)]
+    have_pdf = [doi for doi in dois if doi not in tracked and _already_have_pdf(doi)]
+    todo = [doi for doi in dois if doi not in tracked and doi not in have_pdf]
+    if tracked:
+        logger.info(f"跳过 {len(tracked)} 个已在跟踪中的求助")
+    if have_pdf:
+        logger.info(f"跳过 {len(have_pdf)} 个已有本地 PDF 的文献（无需求助）")
     if not todo:
         logger.info("没有需要新提交的 DOI")
         return
@@ -819,15 +835,22 @@ def run_ablesci_submit_workflow(
         save_state(args.o, state)
         if success:
             submitted += 1
-            logger.info(f"  求助已发布（消耗 10 积分）: {result.get('detail_url') or '详情页未知'}")
+            logger.info(
+                f"  求助已发布（消耗 10 积分）: {result.get('detail_url') or '详情页未知'}"
+            )
         else:
             failed += 1
             logger.error(f"  发布失败: {result.get('message', '')}")
         if index < len(todo):
             time.sleep(ABLESCI_SUBMIT_SPACING)
 
-    logger.info(f"\n科研通提交完成: 成功 {submitted}，失败 {failed}，跳过 {already}")
-    logger.info("注意: 求助完结后文件仅保留 24 小时，请及时运行 pdfget --ablesci-collect 收取")
+    logger.info(
+        f"\n科研通提交完成: 成功 {submitted}，失败 {failed}，"
+        f"跳过 {len(tracked) + len(have_pdf)}"
+    )
+    logger.info(
+        "注意: 求助完结后文件仅保留 24 小时，请及时运行 pdfget --ablesci-collect 收取"
+    )
 
 
 def _collect_ablesci_file(
@@ -925,4 +948,6 @@ def run_ablesci_collect_workflow(
         if index < len(pending):
             time.sleep(ABLESCI_COLLECT_SPACING)
 
-    logger.info(f"\n科研通收货完成: 成功 {collected}，等待中 {waiting}，失败/过期 {failed}")
+    logger.info(
+        f"\n科研通收货完成: 成功 {collected}，等待中 {waiting}，失败/过期 {failed}"
+    )

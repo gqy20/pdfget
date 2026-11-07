@@ -515,6 +515,20 @@ class TestSubmitWorkflow:
         # 状态未被改写为新的提交
         assert load_state(tmp_path)["assists"]["10.1000/aaa"]["assist_id"] == "X"
 
+    def test_submit_skips_records_with_existing_pdf(self, tmp_path, config_dir):
+        """已下载到的文献不再发求助，保护积分"""
+        from pdfget.storage import LocalPDFStore
+
+        save_cookie("k=v")
+        store = LocalPDFStore(str(tmp_path))
+        store.path_for({"pmcid": "", "doi": "10.1000/aaa"}).write_bytes(b"%PDF-1.4 x")
+        client_cls = self._client_cls({})
+
+        args = Mock(m="10.1000/aaa", c=None, o=str(tmp_path))
+        cw.run_ablesci_submit_workflow(args, logger=Mock(), client_cls=client_cls)
+
+        assert load_state(tmp_path)["assists"].get("10.1000/aaa") is None
+
     def test_submit_title_mismatch_skipped(self, tmp_path, config_dir):
         save_cookie("k=v")
         client_cls = self._client_cls(
