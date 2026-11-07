@@ -40,7 +40,8 @@ def session():
 
 @pytest.fixture
 def resolver(session):
-    return OAResolver(session=session, email="test@example.com")
+    # s2_api_key 显式置空：保证未配置 key 时该源不参与，隔离环境变量
+    return OAResolver(session=session, email="test@example.com", s2_api_key="")
 
 
 class TestOAResolver:
@@ -273,3 +274,87 @@ class TestOAResolver:
         """空输入直接返回空映射"""
         assert resolver.resolve_oa_pdfs([]) == {}
         session.get.assert_not_called()
+
+
+class TestSemanticScholar:
+    """Semantic Scholar 第三源（需 API key，x-api-key 头）"""
+
+    def _s2_payload(self, url: str | None) -> dict:
+        return {"paperId": "abc", "openAccessPdf": {"url": url, "status": "Green"}}
+
+    def test_s2_hit_as_third_fallback(self):
+        """Unpaywall/OpenAlex 双未命中后 S2 命中，来源记为 semantic_scholar"""
+        session = Mock(spec=requests.Session)
+        unpaywall_miss = Mock(spec=requests.Response)
+        unpaywall_miss.status_code = 404
+        openalex_miss = Mock(spec=requests.Response)
+        openalex_miss.status_code = 404
+        s2_hit = Mock(spec=requests.Response)
+        s2_hit.status_code = 200
+        s2_hit.json.return_value = self._s2_payload("https://example.org/s2.pdf")
+        session.get.side_effect = [unpaywall_miss, openalex_miss, s2_hit]
+
+        resolver = OAResolver(
+            session=session, email="test@example.com", s2_api_key="KEY123"
+        )
+        results = resolver.resolve_oa_pdfs(["10.1000/s2only"])
+
+        assert results == {
+            "10.1000/s2only": ("https://example.org/s2.pdf", "semantic_scholar")
+        }
+        s2_call = session.get.call_args_list[2]
+        assert "semanticscholar.org" in s2_call.kwargs["url"]
+        assert s2_call.kwargs["headers"] == {"x-api-key": "KEY123"}
+        assert s2_call.kwargs["params"] == {"fields": "openAccessPdf"}
+
+    def test_s2_skipped_without_key(self):
+        """未配置 key 时 S2 完全不参与（不发请求）"""
+        session = Mock(spec=requests.Session)
+        miss = Mock(spec=requests.Response)
+        miss.status_code = 404
+        session.get.return_value = miss
+
+        resolver = OAResolver(session=session, email="test@example.com", s2_api_key="")
+        results = resolver.resolve_oa_pdfs(["10.1000/x"])
+
+        assert results == {}
+        assert all(
+            "semanticscholar" not in c.kwargs.get("url", "")
+            for c in session.get.call_args_list
+        )
+
+    def test_s2_empty_openaccess_url_is_miss(self):
+        """openAccessPdf.url 为空串（付费墙）视为未命中"""
+        session = Mock(spec=requests.Session)
+        responses = [
+            Mock(spec=requests.Response),
+            Mock(spec=requests.Response),
+            Mock(spec=requests.Response),
+        ]
+        for r in responses:
+            r.status_code = 200
+        responses[0].json.return_value = {"is_oa": False}
+        responses[1].json.return_value = {
+            "best_oa_location": {"pdf_url": None},
+            "locations": [],
+        }
+        responses[2].json.return_value = self._s2_payload("")
+        session.get.side_effect = responses
+
+        resolver = OAResolver(
+            session=session, email="test@example.com", s2_api_key="KEY123"
+        )
+        assert resolver.resolve_oa_pdfs(["10.1000/paywalled"]) == {}
+
+    def test_s2_rate_limited_is_graceful_miss(self):
+        """S2 429 时不抛异常、不阻塞计划期"""
+        session = Mock(spec=requests.Session)
+        rate_limited = Mock(spec=requests.Response)
+        rate_limited.status_code = 429
+        session.get.return_value = rate_limited
+
+        resolver = OAResolver(
+            session=session, email="test@example.com", s2_api_key="KEY123"
+        )
+        # 前两源直接 200-无OA，S2 429
+        assert resolver.resolve_oa_pdfs(["10.1000/rate"]) == {}

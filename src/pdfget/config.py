@@ -93,6 +93,7 @@ OA_RESOLVER_ENABLED = os.environ.get("PDFGET_OA_RESOLVER", "1") not in {
 OA_CONTACT_EMAIL = os.environ.get("PDFGET_OA_EMAIL", "")  # Unpaywall 必需；缺省回退到 NCBI 邮箱
 OA_RATE_LIMIT = 1  # OA 解析 API 速率限制（请求/秒）
 OA_QUERY_TIMEOUT = 10  # OA 解析请求超时时间（秒）
+S2_API_KEY = os.environ.get("PDFGET_S2_API_KEY", "")  # Semantic Scholar key；未配置时该源不参与
 
 # 科研通（AbleSci）文献求助设置 —— 用户 opt-in 兜底通道，无凭据时整条通道不存在
 ABLESCI_COOKIE = os.environ.get("PDFGET_ABLESCI_COOKIE", "")  # 环境变量优先于凭据文件

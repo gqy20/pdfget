@@ -1,8 +1,9 @@
 """
 OA解析器模块
 
-通过 Unpaywall 和 OpenAlex 官方 API 将 DOI 解析为开放获取（OA）PDF 直链。
-只接受明确的 PDF 直链字段（url_for_pdf / pdf_url），拒绝落地页 URL。
+通过 Unpaywall、OpenAlex 和 Semantic Scholar 官方 API 将 DOI 解析为
+开放获取（OA）PDF 直链。只接受明确的 PDF 直链字段（url_for_pdf /
+pdf_url / openAccessPdf.url），拒绝落地页 URL。
 解析结果供 download_plan 注入 ``pdf_url``，走既有 ``direct_pdf`` 策略下载。
 """
 
@@ -12,7 +13,7 @@ from typing import Any
 
 import requests
 
-from .config import OA_QUERY_TIMEOUT, OA_RATE_LIMIT
+from .config import OA_QUERY_TIMEOUT, OA_RATE_LIMIT, S2_API_KEY
 from .logger import get_logger
 from .retry import retry_with_backoff
 from .utils import RateLimiter
@@ -35,16 +36,26 @@ class OAResolver:
     # OpenAlex API 端点（mailto 可选，用于进入礼貌池）
     OPENALEX_API_URL = "https://api.openalex.org/works/"
 
-    def __init__(self, session: requests.Session, email: str = ""):
+    # Semantic Scholar API 端点（需要免费 API key，x-api-key 头传递）
+    S2_API_URL = "https://api.semanticscholar.org/graph/v1/paper/"
+
+    def __init__(
+        self,
+        session: requests.Session,
+        email: str = "",
+        s2_api_key: str = "",
+    ):
         """
         初始化OA解析器
 
         Args:
             session: requests.Session实例
             email: 联系邮箱（Unpaywall 必需；OpenAlex 可选，用于礼貌池）
+            s2_api_key: Semantic Scholar API key；未配置时该源不参与解析
         """
         self.session = session
         self.email = (email or "").strip()
+        self.s2_api_key = (s2_api_key or S2_API_KEY).strip()
         self.logger = get_logger(__name__)
         self.rate_limiter = RateLimiter(rate_limit=OA_RATE_LIMIT)
         # 内存缓存：按归一化 DOI 记录命中与未命中，避免同一轮重复查询
@@ -91,7 +102,7 @@ class OAResolver:
     # ------------------------------------------------------------------
 
     def _resolve_one(self, doi: str) -> tuple[str, str] | None:
-        """单个 DOI 的解析：Unpaywall 优先（需邮箱），未命中再查 OpenAlex。"""
+        """单个 DOI 的解析：Unpaywall → OpenAlex → Semantic Scholar（需 key）。"""
         if self.email:
             url = self._query_unpaywall(doi)
             if url:
@@ -102,6 +113,12 @@ class OAResolver:
         if url:
             self.logger.debug(f"OpenAlex 命中: {doi} -> {url}")
             return url, "openalex"
+
+        if self.s2_api_key:
+            url = self._query_s2(doi)
+            if url:
+                self.logger.debug(f"Semantic Scholar 命中: {doi} -> {url}")
+                return url, "semantic_scholar"
 
         return None
 
@@ -154,6 +171,32 @@ class OAResolver:
             self.logger.debug(f"OpenAlex 查询异常 ({doi}): {e}")
             return None
 
+    def _query_s2(self, doi: str) -> str | None:
+        """通过 Semantic Scholar API 查询 OA PDF 直链（openAccessPdf.url）。"""
+        self.rate_limiter.wait_for_rate_limit()
+        try:
+            # 429 属常见情况（共享池/限额），快速失败避免拖慢计划期
+            response = self._make_request_with_retry(
+                url=f"{self.S2_API_URL}DOI:{doi}",
+                params={"fields": "openAccessPdf"},
+                headers={"x-api-key": self.s2_api_key},
+                timeout=OA_QUERY_TIMEOUT,
+                max_retries=1,
+            )
+            if not response or response.status_code != 200:
+                self.logger.debug(f"Semantic Scholar 无结果 ({doi})")
+                return None
+
+            data = response.json()
+            if not isinstance(data, dict):
+                return None
+            open_access = data.get("openAccessPdf") or {}
+            candidate = str(open_access.get("url") or "").strip()
+            return candidate if candidate.startswith("http") else None
+        except Exception as e:
+            self.logger.debug(f"Semantic Scholar 查询异常 ({doi}): {e}")
+            return None
+
     # ------------------------------------------------------------------
     # Response parsing / request helpers (private)
     # ------------------------------------------------------------------
@@ -177,9 +220,11 @@ class OAResolver:
                 return candidate
         return None
 
-    def _make_request_with_retry(self, **kwargs: Any) -> requests.Response | None:
+    def _make_request_with_retry(
+        self, max_retries: int = 3, **kwargs: Any
+    ) -> requests.Response | None:
         """带重试的 GET 请求；重试耗尽或异常时返回 None。"""
-        retry_decorator = retry_with_backoff(max_retries=3)
+        retry_decorator = retry_with_backoff(max_retries=max_retries)
 
         @retry_decorator
         def _request() -> requests.Response:

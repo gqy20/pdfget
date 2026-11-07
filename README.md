@@ -208,6 +208,7 @@ uv run pdfget -s "machine learning" -l 20
 
 - `PDFGET_OA_EMAIL` - OA 解析联系邮箱（Unpaywall 必需；未设置时回退到 NCBI 邮箱 / `-e` 参数）
 - `PDFGET_OA_RESOLVER` - 设为 `0` 可整体关闭 OA 解析
+- `PDFGET_S2_API_KEY` - [Semantic Scholar](https://www.semanticscholar.org/product/api#api-key-form) 免费 API key（可选，作为第三解析源；未配置时该源不参与）
 
 ```bash
 # 推荐：配置邮箱后 Unpaywall 也会参与解析
