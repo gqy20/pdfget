@@ -81,3 +81,17 @@ class TestConfig:
         monkeypatch.delenv("PDFGET_OA_RESOLVER", raising=False)
         importlib.reload(config_module)
         assert config_module.OA_RESOLVER_ENABLED is True
+
+    def test_ablesci_settings_from_environment(self, monkeypatch):
+        """测试科研通设置从环境变量读取"""
+        monkeypatch.setenv("PDFGET_ABLESCI_COOKIE", "k=v; s=x")
+
+        reloaded = importlib.reload(config_module)
+
+        assert reloaded.ABLESCI_COOKIE == "k=v; s=x"
+        assert reloaded.ABLESCI_BASE_URL == "https://www.ablesci.com"
+        assert reloaded.ABLESCI_MAX_SUBMITS_PER_RUN >= 1
+        assert reloaded.ABLESCI_SUBMIT_SPACING >= 30
+
+        monkeypatch.delenv("PDFGET_ABLESCI_COOKIE", raising=False)
+        importlib.reload(config_module)

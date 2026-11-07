@@ -15,6 +15,18 @@ def get_cache_dir() -> Path:
     return Path.home() / ".cache" / "pdfget"
 
 
+def get_config_dir() -> Path:
+    """返回用户配置目录路径，默认 ~/.config/pdfget。
+
+    凭据等敏感文件存放在此（用户主目录，不进项目输出目录）。
+    可通过环境变量 PDFGET_CONFIG_DIR 覆盖。
+    """
+    custom = os.environ.get("PDFGET_CONFIG_DIR")
+    if custom:
+        return Path(custom)
+    return Path.home() / ".config" / "pdfget"
+
+
 # 默认输出目录（相对路径，用户运行命令时在当前工作目录下创建）
 DEFAULT_OUTPUT_DIR = "pdfs"
 
@@ -81,3 +93,13 @@ OA_RESOLVER_ENABLED = os.environ.get("PDFGET_OA_RESOLVER", "1") not in {
 OA_CONTACT_EMAIL = os.environ.get("PDFGET_OA_EMAIL", "")  # Unpaywall 必需；缺省回退到 NCBI 邮箱
 OA_RATE_LIMIT = 1  # OA 解析 API 速率限制（请求/秒）
 OA_QUERY_TIMEOUT = 10  # OA 解析请求超时时间（秒）
+
+# 科研通（AbleSci）文献求助设置 —— 用户 opt-in 兜底通道，无凭据时整条通道不存在
+ABLESCI_COOKIE = os.environ.get("PDFGET_ABLESCI_COOKIE", "")  # 环境变量优先于凭据文件
+ABLESCI_BASE_URL = "https://www.ablesci.com"
+ABLESCI_SUBMIT_SPACING = 60.0  # 相邻两次发布求助的间隔（秒），平台低频合规
+ABLESCI_MAX_SUBMITS_PER_RUN = 10  # 单次运行最多发布的求助数量（硬闸）
+ABLESCI_COLLECT_SPACING = 2.0  # 收货时相邻两次详情页轮询的间隔（秒）
+ABLESCI_TIMEOUT = 15  # 科研通请求超时时间（秒）
+ABLESCI_LOGIN_TIMEOUT = 300  # 浏览器登录等待超时（秒）
+ABLESCI_FILE_VALID_HOURS = 24  # 平台规则：求助完结后文件保留时长（小时）

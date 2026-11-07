@@ -214,6 +214,39 @@ uv run pdfget -s "machine learning" -l 20
 export PDFGET_OA_EMAIL="you@example.com"
 ```
 
+### 科研通文献求助通道（可选兜底）
+
+对 OA 解析和 PMC 都拿不到的付费墙文献，PDFGet 支持通过你自己的
+[科研通](https://www.ablesci.com)（AbleSci）账号发布文献求助（每篇消耗 10 积分，
+AI 机器人约 1 分钟自动应助），并在完成后自动收货下载。
+
+```bash
+# 1. 安装可选依赖（自动登录用，未安装时降级为手动粘贴 Cookie）
+pip install "pdfget[ablesci]"
+
+# 2. 登录：弹出浏览器窗口，你在页面里正常登录，工具自动提取并保存会话
+pdfget --ablesci-login
+
+# 3. 把失败的 DOI 提交为求助（低频串行，单次最多 10 篇）
+pdfget --ablesci-submit -m dois.csv -c doi -o pdfs
+
+# 4. 稍后收货：下载已完成的 PDF（完结后文件仅保留 24 小时！）
+pdfget --ablesci-collect -o pdfs
+
+# 登出（删除本地凭据）
+pdfget --ablesci-logout
+```
+
+说明与约束：
+
+- **默认关闭**：未配置凭据时该通道完全不存在，不影响其他功能
+- 凭据只保存浏览器会话 Cookie（`~/.config/pdfget/ablesci.json`，0600），
+  密码全程只输入到浏览器窗口，绝不经过 CLI
+- 内置合规护栏：相邻提交间隔 ≥60 秒、单次运行最多 10 篇、逐单明示积分消耗
+- 环境变量 `PDFGET_ABLESCI_COOKIE` 可替代凭据文件（CI 场景）
+- **风险自担**：脚本化求助并非官方接口，请仅用个人账号、低频使用；
+  批量求助需 1000+ 积分（平台规则），违规发布可能导致封号
+
 ## 使用示例
 
 ### 基础搜索和下载

@@ -5,6 +5,10 @@ import argparse
 
 from .cli_workflows import (
     get_primary_identifier_display,
+    run_ablesci_collect_workflow,
+    run_ablesci_login_workflow,
+    run_ablesci_logout_workflow,
+    run_ablesci_submit_workflow,
     run_resume_workflow,
     run_search_workflow,
     run_unified_input_workflow,
@@ -100,6 +104,29 @@ def build_parser() -> argparse.ArgumentParser:
             "传 download_plan.json 按计划继续并跳过已有 PDF"
         ),
     )
+    group.add_argument(
+        "--ablesci-login",
+        action="store_true",
+        help="科研通账号登录：弹出浏览器完成登录后自动提取并保存会话 Cookie",
+    )
+    group.add_argument(
+        "--ablesci-logout",
+        action="store_true",
+        help="删除已保存的科研通凭据",
+    )
+    group.add_argument(
+        "--ablesci-collect",
+        action="store_true",
+        help=(
+            "科研通收货：检查已发布的求助，下载已完成应助的 PDF"
+            "（配合 -o 指定输出目录；完结后文件仅保留 24 小时）"
+        ),
+    )
+    parser.add_argument(
+        "--ablesci-submit",
+        action="store_true",
+        help="与 -m 连用：把输入中的 DOI 发布为科研通文献求助（每篇消耗 10 积分），而非直接下载",
+    )
 
     parser.add_argument(
         "-c",
@@ -190,6 +217,25 @@ def main() -> None:
     )
     logger = get_main_logger()
 
+    # 科研通独立模式：不构造 PaperFetcher，成功后提前返回
+    if args.ablesci_login or args.ablesci_logout or args.ablesci_collect:
+        try:
+            if args.ablesci_login:
+                run_ablesci_login_workflow(args, logger=logger)
+            elif args.ablesci_logout:
+                run_ablesci_logout_workflow(args, logger=logger)
+            else:
+                run_ablesci_collect_workflow(args, logger=logger)
+        except KeyboardInterrupt:
+            logger.info("\n用户中断操作")
+            raise SystemExit(1) from None
+        except SystemExit:
+            raise
+        except Exception as exc:
+            logger.error(f"\n发生错误: {exc}", exc_info=True)
+            raise SystemExit(1) from exc
+        return
+
     email = args.e or NCBI_EMAIL
     api_key = args.k or NCBI_API_KEY
     fetcher = PaperFetcher(
@@ -203,7 +249,10 @@ def main() -> None:
     logger.info(f"   输出目录: {args.o}")
 
     try:
-        if args.s:
+        if args.m and args.ablesci_submit:
+            run_ablesci_submit_workflow(args, logger=logger)
+            return
+        elif args.s:
             run_search_workflow(
                 args,
                 logger=logger,

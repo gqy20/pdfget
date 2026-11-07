@@ -1,0 +1,669 @@
+#!/usr/bin/env python3
+"""测试科研通客户端（AbleSciClient）、凭据与状态文件、提交/收货工作流。"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+import requests
+
+import pdfget.cli_workflows as cw
+from pdfget.ablesci import (
+    STATE_SCHEMA,
+    AbleSciClient,
+    delete_cookie,
+    entry_expired,
+    entry_is_active,
+    get_credentials_path,
+    load_cookie,
+    load_state,
+    resolve_ablesci_cookie,
+    save_cookie,
+    save_state,
+)
+
+pytestmark = pytest.mark.usefixtures("fast_sleep")
+
+CREATE_URL = "https://www.ablesci.com/assist/create"
+CSRF_HTML = (
+    '<html><head><meta name="csrf-token" content="TOKEN123"></head>'
+    '<body><form id="assist-create-form"></form></body></html>'
+)
+
+
+def _resp(
+    status: int = 200,
+    json_data=None,
+    text: str = "",
+    headers: dict | None = None,
+    url: str = "https://www.ablesci.com/x",
+):
+    response = Mock(spec=requests.Response)
+    response.status_code = status
+    response.headers = headers or {}
+    response.url = url
+    response.text = text
+    if json_data is not None:
+        response.json.return_value = json_data
+    else:
+        response.json.side_effect = ValueError("not json")
+    response.raise_for_status.return_value = None
+    response.iter_content.return_value = []
+    return response
+
+
+class FakeSession:
+    """按方法+URL 子串分派响应的假 requests.Session。
+
+    路由 pattern 可带方法前缀（如 ``"POST assist/create"``）；
+    不带前缀则匹配任意方法。响应为 Mock 直接返回，为可调用对象则
+    以 kwargs 调用后取返回值（可抛异常模拟网络错误）。
+    """
+
+    def __init__(self, routes: list[tuple[str, object]]):
+        self.routes = routes
+        self.calls: list[tuple[str, str, dict]] = []
+        self.headers: dict[str, str] = {}
+
+    def _matches(self, pattern: str, method: str, url: str) -> bool:
+        if " " in pattern:
+            route_method, substring = pattern.split(" ", 1)
+            return method == route_method and substring in url
+        return pattern in url
+
+    def _call(self, method: str, url: str, **kwargs):
+        self.calls.append((method, url, kwargs))
+        for pattern, responder in self.routes:
+            if self._matches(pattern, method, url):
+                if callable(responder) and not isinstance(responder, Mock):
+                    result = responder(kwargs)
+                else:
+                    result = responder
+                if isinstance(result, Exception):
+                    raise result
+                return result
+        raise AssertionError(f"未预期的请求: {method} {url}")
+
+    def get(self, url=None, **kwargs):
+        return self._call("GET", url or "", **kwargs)
+
+    def post(self, url=None, **kwargs):
+        return self._call("POST", url or "", **kwargs)
+
+
+@pytest.fixture
+def config_dir(tmp_path, monkeypatch):
+    """把凭据目录指向临时目录。"""
+    monkeypatch.setenv("PDFGET_CONFIG_DIR", str(tmp_path / "config"))
+    return tmp_path / "config"
+
+
+class TestCredentials:
+    def test_cookie_roundtrip(self, config_dir):
+        assert load_cookie() == ""
+        path = save_cookie("k=v; s=abc")
+        assert path.exists()
+        assert load_cookie() == "k=v; s=abc"
+
+    def test_delete_cookie(self, config_dir):
+        save_cookie("k=v")
+        assert delete_cookie() is True
+        assert delete_cookie() is False
+        assert load_cookie() == ""
+
+    def test_env_cookie_wins_over_file(self, config_dir, monkeypatch):
+        save_cookie("file=cookie")
+        monkeypatch.setenv("PDFGET_ABLESCI_COOKIE", "env=cookie")
+        assert resolve_ablesci_cookie() == "env=cookie"
+        monkeypatch.delenv("PDFGET_ABLESCI_COOKIE")
+        assert resolve_ablesci_cookie() == "file=cookie"
+
+    def test_state_roundtrip(self, tmp_path):
+        state = load_state(tmp_path)
+        assert state["schema"] == STATE_SCHEMA
+        state["assists"]["10.1/a"] = {"assist_id": "X", "status": "submitted"}
+        save_state(tmp_path, state)
+        reloaded = load_state(tmp_path)
+        assert reloaded["assists"]["10.1/a"]["assist_id"] == "X"
+
+    def test_state_rejects_foreign_schema(self, tmp_path):
+        (tmp_path / "ablesci_state.json").write_text(
+            json.dumps({"schema": "other.v9", "assists": {"a": 1}}), encoding="utf-8"
+        )
+        assert load_state(tmp_path)["assists"] == {}
+
+    def test_entry_helpers(self):
+        assert entry_is_active({"status": "submitted"}) is True
+        assert entry_is_active({"status": "collected"}) is False
+        assert entry_is_active(None) is False
+
+    def test_entry_expired_after_window(self):
+        entry = {"completed_at": "2000-01-01T00:00:00"}
+        assert entry_expired(entry) is True
+        assert entry_expired({}) is False
+
+
+class TestAbleSciClient:
+    def test_verify_session_ok(self):
+        session = FakeSession([("my/assist-my", _resp(200))])
+        assert AbleSciClient("k=v", session=session).verify_session() is True
+
+    def test_verify_session_expired_redirect(self):
+        session = FakeSession(
+            [("my/assist-my", _resp(302, headers={"Location": "/site/login"}))]
+        )
+        assert AbleSciClient("k=v", session=session).verify_session() is False
+
+    def test_verify_session_network_error(self):
+        session = FakeSession([("my/assist-my", requests.ConnectionError("boom"))])
+        assert AbleSciClient("k=v", session=session).verify_session() is False
+
+    def test_sets_cookie_header(self):
+        session = FakeSession([])
+        AbleSciClient("k=v", session=session)
+        assert session.headers["Cookie"] == "k=v"
+
+    # -- 智能提取 ----------------------------------------------------------
+
+    def _lookup_routes(self):
+        return [
+            ("onekey-query", _resp(200, json_data={"code": 0, "job_uuid": "JOB1"})),
+            (
+                "paper-lookup-status",
+                _resp(
+                    200,
+                    json_data={
+                        "status": "succeeded",
+                        "code": 0,
+                        "data": {"title": "A Paper", "doi": "10.1000/test"},
+                    },
+                ),
+            ),
+        ]
+
+    def test_smart_lookup_success(self):
+        session = FakeSession(
+            [("GET assist/create", _resp(200, text=CSRF_HTML))] + self._lookup_routes()
+        )
+        data = AbleSciClient("k=v", session=session).smart_lookup("10.1000/test")
+        assert data == {"title": "A Paper", "doi": "10.1000/test"}
+        # onekey POST 携带 CSRF
+        post_calls = [c for c in session.calls if c[0] == "POST"]
+        assert post_calls[0][2]["data"]["_csrf"] == "TOKEN123"
+
+    def test_smart_lookup_polls_until_running(self):
+        schedules = [
+            _resp(200, json_data={"status": "queued"}),
+            _resp(200, json_data={"status": "running"}),
+            _resp(
+                200,
+                json_data={
+                    "status": "succeeded",
+                    "code": 0,
+                    "data": {"title": "T"},
+                },
+            ),
+        ]
+        session = FakeSession(
+            [("GET assist/create", _resp(200, text=CSRF_HTML))]
+            + [("onekey-query", _resp(200, json_data={"code": 0, "job_uuid": "J"}))]
+            + [("paper-lookup-status", lambda kw: schedules.pop(0))]
+        )
+        data = AbleSciClient("k=v", session=session).smart_lookup("10.1000/x")
+        assert data == {"title": "T"}
+
+    def test_smart_lookup_no_job(self):
+        session = FakeSession(
+            [
+                ("GET assist/create", _resp(200, text=CSRF_HTML)),
+                ("onekey-query", _resp(200, json_data={"code": 1, "msg": "not found"})),
+            ]
+        )
+        assert AbleSciClient("k=v", session=session).smart_lookup("10.1000/x") is None
+
+    # -- 发布求助 ----------------------------------------------------------
+
+    def test_create_assist_302_redirect(self):
+        session = FakeSession(
+            [
+                ("GET assist/create", _resp(200, text=CSRF_HTML)),
+                (
+                    "POST assist/create",
+                    _resp(
+                        302,
+                        headers={"Location": "/assist/detail?id=AbCd1"},
+                        url=CREATE_URL,
+                    ),
+                ),
+            ]
+        )
+        result = AbleSciClient("k=v", session=session).create_assist(
+            "10.1000/test", "A Paper"
+        )
+        assert result["success"] is True
+        assert result["assist_id"] == "AbCd1"
+        assert result["detail_url"].endswith("?id=AbCd1")
+
+    def test_create_assist_json_success(self):
+        session = FakeSession(
+            [
+                ("GET assist/create", _resp(200, text=CSRF_HTML)),
+                (
+                    "POST assist/create",
+                    _resp(200, json_data={"code": 0, "id": "XyZ12"}),
+                ),
+            ]
+        )
+        result = AbleSciClient("k=v", session=session).create_assist(
+            "10.1000/test", "A Paper"
+        )
+        assert result["success"] is True
+        assert result["assist_id"] == "XyZ12"
+
+    def test_create_assist_json_rejected(self):
+        session = FakeSession(
+            [
+                ("GET assist/create", _resp(200, text=CSRF_HTML)),
+                (
+                    "POST assist/create",
+                    _resp(200, json_data={"code": 1, "msg": "积分不足"}),
+                ),
+            ]
+        )
+        result = AbleSciClient("k=v", session=session).create_assist(
+            "10.1000/test", "A Paper"
+        )
+        assert result["success"] is False
+        assert "积分不足" in result["message"]
+
+    def test_create_assist_unknown_html(self):
+        session = FakeSession(
+            [
+                ("GET assist/create", _resp(200, text=CSRF_HTML)),
+                ("POST assist/create", _resp(200, text="<html>error page</html>")),
+            ]
+        )
+        result = AbleSciClient("k=v", session=session).create_assist(
+            "10.1000/test", "A Paper"
+        )
+        assert result["success"] is False
+        assert "改版" in result["message"]
+        assert "手动发布" in result["message"]
+
+    def test_create_assist_login_expired_redirect(self):
+        session = FakeSession(
+            [
+                ("GET assist/create", _resp(200, text=CSRF_HTML)),
+                (
+                    "POST assist/create",
+                    _resp(302, headers={"Location": "/site/login"}),
+                ),
+            ]
+        )
+        result = AbleSciClient("k=v", session=session).create_assist(
+            "10.1000/test", "A Paper"
+        )
+        assert result["success"] is False
+        assert "--ablesci-login" in result["message"]
+
+    # -- 状态解析 ----------------------------------------------------------
+
+    def _status_html(
+        self,
+        *,
+        state_word: str = "求助中",
+        download_href: str | None = None,
+        file_id: str | None = None,
+        deleted: bool = False,
+        doi: str = "10.1000/test",
+    ) -> str:
+        parts = [f"<title>求助详情</title><div>{state_word}</div>"]
+        if deleted:
+            parts.append(
+                "<span>该求助完结已超 24 小时，文件已从服务器自动删除，无法下载。</span>"
+            )
+        if download_href:
+            parts.append(f'<a href="{download_href}">下载文件</a>')
+        if file_id:
+            parts.append(
+                f'<button class="btn-handle-file" data-type="accept">采纳</button>'
+                f'<input type="hidden" class="assist-file-id" value="{file_id}">'
+            )
+        parts.append(f"<td>DOI\t {doi} 复制 doi</td>")
+        return "<html><body>" + "".join(parts) + "</body></html>"
+
+    def test_status_pending(self):
+        session = FakeSession([("assist/detail", _resp(200, text=self._status_html()))])
+        status = AbleSciClient("k=v", session=session).get_assist_status("Ab1")
+        assert status["state"] == "pending"
+        assert status["file_ready"] is False
+        assert status["doi"].startswith("10.1000/")
+
+    def test_status_file_ready(self):
+        session = FakeSession(
+            [
+                (
+                    "assist/detail",
+                    _resp(
+                        200,
+                        text=self._status_html(
+                            state_word="已完结",
+                            download_href="/assist/download?id=Ab1&fid=f1",
+                            file_id="f1",
+                        ),
+                    ),
+                )
+            ]
+        )
+        status = AbleSciClient("k=v", session=session).get_assist_status("Ab1")
+        assert status["state"] == "completed"
+        assert status["file_ready"] is True
+        assert status["download_url"] == "/assist/download?id=Ab1&fid=f1"
+        assert status["assist_file_id"] == "f1"
+
+    def test_status_expired_file_deleted(self):
+        session = FakeSession(
+            [
+                (
+                    "assist/detail",
+                    _resp(200, text=self._status_html(deleted=True)),
+                )
+            ]
+        )
+        status = AbleSciClient("k=v", session=session).get_assist_status("Ab1")
+        assert status["state"] == "expired"
+        assert status["file_deleted"] is True
+
+    # -- 采纳与下载 ----------------------------------------------------------
+
+    def test_accept_file_success(self):
+        session = FakeSession(
+            [
+                ("GET assist/create", _resp(200, text=CSRF_HTML)),
+                ("file-handle", _resp(200, json_data={"code": 0, "msg": "ok"})),
+            ]
+        )
+        result = AbleSciClient("k=v", session=session).accept_file("f1")
+        assert result["success"] is True
+
+    def test_download_file_token_flow(self, tmp_path):
+        """三段式：中转页 config → 令牌 → 带 token 的文件地址"""
+        page = _resp(
+            200,
+            text=(
+                "<script>const config = "
+                '{"hashid":"H1","tokenUrl":"\/file\/request-download-token"};'
+                "</script>"
+            ),
+            headers={"content-type": "text/html; charset=UTF-8"},
+        )
+        token_resp = _resp(
+            200,
+            json_data={"code": 0, "data": {"host": "/file/download", "token": "TK1"}},
+        )
+        file_resp = _resp(200)
+        file_resp.iter_content.return_value = [b"%PDF-1.4 x"]
+        session = FakeSession(
+            [
+                ("GET assist/create", _resp(200, text=CSRF_HTML)),
+                ("GET assist/download", page),
+                ("POST request-download-token", token_resp),
+                ("GET file/download", file_resp),
+            ]
+        )
+        target = tmp_path / "tok.pdf"
+        result = AbleSciClient("k=v", session=session).download_file(
+            "/assist/download?id=H1", target
+        )
+        assert result["success"] is True
+        assert target.read_bytes() == b"%PDF-1.4 x"
+        post_calls = [c for c in session.calls if c[0] == "POST"]
+        assert post_calls[0][2]["data"]["id"] == "H1"
+        assert post_calls[0][2]["data"]["type"] == "assistFile"
+        final_get = session.calls[-1]
+        assert final_get[1].endswith("/file/download?token=TK1")
+
+    def test_download_file_success(self, tmp_path):
+        response = _resp(200)
+        response.iter_content.return_value = [b"%PDF-1.4 ", b"data"]
+        session = FakeSession([("assist/download", response)])
+        target = tmp_path / "out.pdf"
+        result = AbleSciClient("k=v", session=session).download_file(
+            "/assist/download?id=1", target
+        )
+        assert result["success"] is True
+        assert target.read_bytes() == b"%PDF-1.4 data"
+
+    def test_download_file_rejects_html(self, tmp_path):
+        response = _resp(200)
+        response.iter_content.return_value = [b"<html>error</html>"]
+        session = FakeSession([("assist/download", response)])
+        target = tmp_path / "bad.pdf"
+        result = AbleSciClient("k=v", session=session).download_file(
+            "/assist/download?id=1", target
+        )
+        assert result["success"] is False
+        assert not target.exists()
+
+    def test_download_file_empty(self, tmp_path):
+        response = _resp(200)
+        response.iter_content.return_value = []
+        session = FakeSession([("assist/download", response)])
+        result = AbleSciClient("k=v", session=session).download_file(
+            "/assist/download?id=1", tmp_path / "empty.pdf"
+        )
+        assert result["success"] is False
+
+
+class TestSubmitWorkflow:
+    def _client_cls(self, script: dict):
+        """构造脚本化的假客户端类。"""
+
+        class FakeClient:
+            instances: list[FakeClient] = []
+
+            def __init__(self, cookie: str):
+                self.cookie = cookie
+                FakeClient.instances.append(self)
+
+            def verify_session(self) -> bool:
+                return script.get("verify", True)
+
+            def smart_lookup(self, identifier: str):
+                return script.get("lookup", {}).get(identifier)
+
+            def create_assist(
+                self, doi: str, title: str, *, url: str = "", point: int = 10
+            ):
+                return script.get("create", {})
+
+        return FakeClient
+
+    def test_submit_success_and_state(self, tmp_path, config_dir, monkeypatch):
+        save_cookie("k=v")
+        monkeypatch.setattr(cw, "ABLESCI_MAX_SUBMITS_PER_RUN", 5)
+        client_cls = self._client_cls(
+            {
+                "lookup": {"10.1000/aaa": {"title": "Paper A", "doi": "10.1000/aaa"}},
+                "create": {"success": True, "assist_id": "Ab1", "detail_url": "u"},
+            }
+        )
+        args = Mock(m="10.1000/aaa", c=None, o=str(tmp_path))
+        cw.run_ablesci_submit_workflow(args, logger=Mock(), client_cls=client_cls)
+
+        state = load_state(tmp_path)
+        entry = state["assists"]["10.1000/aaa"]
+        assert entry["status"] == "submitted"
+        assert entry["assist_id"] == "Ab1"
+        assert entry["title"] == "Paper A"
+
+    def test_submit_skips_active_entries(self, tmp_path, config_dir):
+        save_cookie("k=v")
+        save_state(
+            tmp_path,
+            {
+                "schema": STATE_SCHEMA,
+                "assists": {"10.1000/aaa": {"assist_id": "X", "status": "submitted"}},
+            },
+        )
+        client_cls = self._client_cls({"create": {"success": True}})
+        args = Mock(m="10.1000/aaa", c=None, o=str(tmp_path))
+        cw.run_ablesci_submit_workflow(args, logger=Mock(), client_cls=client_cls)
+        # 状态未被改写为新的提交
+        assert load_state(tmp_path)["assists"]["10.1000/aaa"]["assist_id"] == "X"
+
+    def test_submit_title_mismatch_skipped(self, tmp_path, config_dir):
+        save_cookie("k=v")
+        client_cls = self._client_cls(
+            {"lookup": {"10.1000/aaa": {"title": "Other", "doi": "10.9999/other"}}}
+        )
+        args = Mock(m="10.1000/aaa", c=None, o=str(tmp_path))
+        cw.run_ablesci_submit_workflow(args, logger=Mock(), client_cls=client_cls)
+        assert load_state(tmp_path)["assists"].get("10.1000/aaa") is None
+
+    def test_submit_without_cookie_skips(self, tmp_path, config_dir):
+        class FailClient:
+            def __init__(self, cookie: str):
+                raise AssertionError("不应构造客户端")
+
+        args = Mock(m="10.1000/aaa", c=None, o=str(tmp_path))
+        cw.run_ablesci_submit_workflow(args, logger=Mock(), client_cls=FailClient)
+        assert not (tmp_path / "ablesci_state.json").exists()
+
+    def test_submit_respects_cap(self, tmp_path, config_dir, monkeypatch):
+        save_cookie("k=v")
+        monkeypatch.setattr(cw, "ABLESCI_MAX_SUBMITS_PER_RUN", 2)
+        dois = [f"10.1000/p{i}" for i in range(4)]
+        lookup = {doi: {"title": "T-" + doi, "doi": doi} for doi in dois}
+        client_cls = self._client_cls(
+            {"lookup": lookup, "create": {"success": True, "assist_id": "X"}}
+        )
+        args = Mock(m=",".join(dois), c=None, o=str(tmp_path))
+        cw.run_ablesci_submit_workflow(args, logger=Mock(), client_cls=client_cls)
+        state = load_state(tmp_path)
+        submitted = [
+            d for d, e in state["assists"].items() if e["status"] == "submitted"
+        ]
+        assert len(submitted) == 2
+
+
+class TestCollectWorkflow:
+    def test_collect_downloads_ready_file(self, tmp_path, config_dir):
+        save_cookie("k=v")
+        save_state(
+            tmp_path,
+            {
+                "schema": STATE_SCHEMA,
+                "assists": {
+                    "10.1000/aaa": {
+                        "assist_id": "Ab1",
+                        "status": "submitted",
+                        "submitted_at": "2026-11-07T10:00:00",
+                    }
+                },
+            },
+        )
+
+        class FakeClient:
+            def __init__(self, cookie: str):
+                pass
+
+            def verify_session(self) -> bool:
+                return True
+
+            def get_assist_status(self, assist_id: str):
+                return {
+                    "state": "completed",
+                    "file_ready": True,
+                    "file_deleted": False,
+                    "awaiting_confirm": False,
+                    "download_url": "/assist/download?id=Ab1",
+                    "assist_file_id": "",
+                    "doi": "10.1000/aaa",
+                    "detail_url": "u",
+                    "message": "",
+                }
+
+            def download_file(self, href: str, save_path):
+                Path(save_path).write_bytes(b"%PDF-1.4 test")
+                return {"success": True, "path": str(save_path), "message": ""}
+
+        args = Mock(o=str(tmp_path))
+        cw.run_ablesci_collect_workflow(args, logger=Mock(), client_cls=FakeClient)
+
+        state = load_state(tmp_path)
+        entry = state["assists"]["10.1000/aaa"]
+        assert entry["status"] == "collected"
+        assert entry["file_path"].endswith("101000aaa.pdf")
+        assert Path(entry["file_path"]).read_bytes() == b"%PDF-1.4 test"
+
+    def test_collect_marks_expired(self, tmp_path, config_dir):
+        save_cookie("k=v")
+        save_state(
+            tmp_path,
+            {
+                "schema": STATE_SCHEMA,
+                "assists": {"10.1000/aaa": {"assist_id": "Ab1", "status": "submitted"}},
+            },
+        )
+
+        class FakeClient:
+            def __init__(self, cookie: str):
+                pass
+
+            def verify_session(self) -> bool:
+                return True
+
+            def get_assist_status(self, assist_id: str):
+                return {
+                    "state": "expired",
+                    "file_ready": False,
+                    "file_deleted": True,
+                    "download_url": "",
+                    "assist_file_id": "",
+                    "doi": "",
+                    "detail_url": "u",
+                    "message": "",
+                }
+
+        args = Mock(o=str(tmp_path))
+        cw.run_ablesci_collect_workflow(args, logger=Mock(), client_cls=FakeClient)
+        assert load_state(tmp_path)["assists"]["10.1000/aaa"]["status"] == "expired"
+
+    def test_collect_waits_for_pending(self, tmp_path, config_dir):
+        save_cookie("k=v")
+        save_state(
+            tmp_path,
+            {
+                "schema": STATE_SCHEMA,
+                "assists": {"10.1000/aaa": {"assist_id": "Ab1", "status": "submitted"}},
+            },
+        )
+
+        class FakeClient:
+            def __init__(self, cookie: str):
+                pass
+
+            def verify_session(self) -> bool:
+                return True
+
+            def get_assist_status(self, assist_id: str):
+                return {
+                    "state": "pending",
+                    "file_ready": False,
+                    "file_deleted": False,
+                    "download_url": "",
+                    "assist_file_id": "",
+                    "doi": "",
+                    "detail_url": "u",
+                    "message": "",
+                }
+
+        args = Mock(o=str(tmp_path))
+        cw.run_ablesci_collect_workflow(args, logger=Mock(), client_cls=FakeClient)
+        entry = load_state(tmp_path)["assists"]["10.1000/aaa"]
+        assert entry["status"] == "submitted"
+        assert get_credentials_path().exists() is True

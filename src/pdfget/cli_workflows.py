@@ -1,14 +1,36 @@
-"""CLI workflow helpers for search, download, resume, and reporting."""
+"""CLI workflow helpers for search, download, resume, reporting, and ABLESCI assists."""
 
 from __future__ import annotations
 
 import json
 import time
+import webbrowser
 from collections.abc import Mapping, Sequence
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Protocol
 
-from .config import DOWNLOAD_BASE_DELAY, TIMEOUT
+from .ablesci import (
+    MANUAL_CREATE_URL,
+    AbleSciClient,
+    delete_cookie,
+    entry_expired,
+    entry_is_active,
+    load_state,
+    resolve_ablesci_cookie,
+    save_cookie,
+    save_state,
+)
+from .ablesci_browser import AbleSciLoginError, browser_login
+from .config import (
+    ABLESCI_BASE_URL,
+    ABLESCI_COLLECT_SPACING,
+    ABLESCI_LOGIN_TIMEOUT,
+    ABLESCI_MAX_SUBMITS_PER_RUN,
+    ABLESCI_SUBMIT_SPACING,
+    DOWNLOAD_BASE_DELAY,
+    TIMEOUT,
+)
 from .download_plan import (
     DownloadPlan,
     build_download_plan,
@@ -17,11 +39,19 @@ from .download_plan import (
     save_download_plan,
 )
 from .download_service import DownloadManagerFactory, execute_download_plan
+from .input_parser import (
+    auto_detect_column,
+    build_papers_from_identifiers,
+    detect_input_type,
+    parse_identifier_string,
+    read_identifier_values_from_csv,
+)
 from .input_planner import build_download_plan_from_unified_input
 from .logger import Logger
 from .protocols import DownloadContext, SearchProvider
 from .run_report import build_run_summary, load_failed_papers, save_run_summary
 from .schemas import DownloadPayload, DownloadResult, PmcidStats, SearchPayload
+from .storage import LocalPDFStore
 
 
 class CliFetcher(SearchProvider, DownloadContext, Protocol):
@@ -588,3 +618,311 @@ def run_resume_workflow(
         source="resume",
         input_value=args.resume,
     )
+
+
+# ---------------------------------------------------------------------------
+# 科研通（AbleSci）文献求助兜底通道
+# ---------------------------------------------------------------------------
+
+
+class AbleSciSubmitWorkflowArgs(Protocol):
+    """CLI argument attributes for ABLESCI submit mode."""
+
+    m: str
+    c: str | None
+    o: str
+
+
+class AbleSciCollectWorkflowArgs(Protocol):
+    """CLI argument attributes for ABLESCI collect mode."""
+
+    o: str
+
+
+def _now_iso() -> str:
+    return datetime.now().isoformat(timespec="seconds")
+
+
+def _normalize_ablesci_doi(value: str) -> str:
+    doi = value.strip().lower()
+    for prefix in ("https://doi.org/", "http://doi.org/", "doi:"):
+        if doi.startswith(prefix):
+            doi = doi[len(prefix) :].strip()
+            break
+    return doi
+
+
+def _ablesci_client_or_none(
+    logger: Logger, client_cls: type[AbleSciClient]
+) -> AbleSciClient | None:
+    """构造已验证会话的客户端；未配置/过期时提示并返回 None。"""
+    cookie = resolve_ablesci_cookie()
+    if not cookie:
+        logger.info("未配置科研通凭据，跳过（运行 pdfget --ablesci-login 启用该通道）")
+        return None
+    client = client_cls(cookie)
+    if not client.verify_session():
+        logger.error("科研通登录已过期，请重新运行 pdfget --ablesci-login")
+        return None
+    return client
+
+
+def _collect_dois_from_input(
+    input_value: str, column: str | None
+) -> list[str]:
+    """复用统一输入解析，从 CSV/标识符串中提取 DOI（保序去重）。"""
+    input_type = detect_input_type(input_value)
+    if input_type == "invalid":
+        raise ValueError(f"无效的输入: {input_value}")
+    if input_type == "csv_file":
+        detected = column
+        if detected is None:
+            try:
+                detected = auto_detect_column(input_value)
+            except Exception as exc:
+                raise ValueError(
+                    f"无法自动检测CSV列名: {input_value} ({exc})"
+                ) from exc
+        identifiers = read_identifier_values_from_csv(input_value, detected)
+    else:
+        identifiers = parse_identifier_string(input_value)
+    papers = build_papers_from_identifiers(identifiers)
+    dois: list[str] = []
+    for paper in papers:
+        doi = str(paper.get("doi") or "").strip()
+        if doi and doi not in dois:
+            dois.append(doi)
+    return dois
+
+
+def _resolve_assist_title(client: AbleSciClient, doi: str) -> tuple[str, bool]:
+    """智能提取文献标题；返回 (title, doi_mismatch)。"""
+    data = client.smart_lookup(doi)
+    if not data:
+        return "", False
+    found_doi = str(data.get("doi") or "").strip()
+    if found_doi and _normalize_ablesci_doi(found_doi) != _normalize_ablesci_doi(doi):
+        return "", True
+    return str(data.get("title") or "").strip(), False
+
+
+def run_ablesci_login_workflow(
+    args: object,
+    *,
+    logger: Logger,
+    client_cls: type[AbleSciClient] = AbleSciClient,
+) -> None:
+    """弹浏览器登录科研通并保存会话 Cookie；未装 playwright 时降级为粘贴。"""
+    _ = args
+    logger.info("\n科研通账号登录")
+
+    def _verify(cookie: str) -> bool:
+        return client_cls(cookie).verify_session()
+
+    cookie: str | None = None
+    try:
+        cookie = browser_login(timeout=ABLESCI_LOGIN_TIMEOUT, verify=_verify)
+    except AbleSciLoginError as exc:
+        logger.error(f"浏览器登录失败: {exc}")
+        return
+
+    if cookie is None:
+        logger.info("未安装 playwright 可选依赖，降级为手动粘贴模式")
+        logger.info('如需自动登录可执行: pip install "pdfget[ablesci]"')
+        webbrowser.open(f"{ABLESCI_BASE_URL}/site/login")
+        logger.info(
+            "登录后：F12 打开开发者工具 → Network → 刷新页面 → 点击任意请求 → "
+            "复制请求头中完整的 Cookie 值"
+        )
+        cookie = input("粘贴 Cookie 后回车（直接回车取消）: ").strip()
+        if not cookie:
+            logger.info("已取消登录")
+            return
+
+    if not client_cls(cookie).verify_session():
+        logger.error("Cookie 验证失败（可能不完整或已过期），未保存")
+        return
+    path = save_cookie(cookie)
+    logger.info(f"登录成功，凭据已保存到: {path}")
+
+
+def run_ablesci_logout_workflow(args: object, *, logger: Logger) -> None:
+    """删除本地科研通凭据。"""
+    _ = args
+    if delete_cookie():
+        logger.info("已删除科研通凭据")
+    else:
+        logger.info("没有已保存的科研通凭据")
+
+
+def run_ablesci_submit_workflow(
+    args: AbleSciSubmitWorkflowArgs,
+    *,
+    logger: Logger,
+    client_cls: type[AbleSciClient] = AbleSciClient,
+) -> None:
+    """把输入中的 DOI 逐条发布为科研通求助（低频串行，单次有上限）。"""
+    logger.info("\n科研通文献求助提交")
+    client = _ablesci_client_or_none(logger, client_cls)
+    if client is None:
+        return
+
+    dois = _collect_dois_from_input(args.m, args.c)
+    if not dois:
+        logger.error("输入中未找到可提交的 DOI")
+        return
+
+    state = load_state(args.o)
+    assists = state["assists"]
+
+    def _already_tracked(doi: str) -> bool:
+        entry = assists.get(doi)
+        return bool(entry) and (entry_is_active(entry) or entry.get("status") == "collected")
+
+    todo = [doi for doi in dois if not _already_tracked(doi)]
+    already = len(dois) - len(todo)
+    if already:
+        logger.info(f"跳过 {already} 个已在跟踪中的求助")
+    if not todo:
+        logger.info("没有需要新提交的 DOI")
+        return
+
+    cap = ABLESCI_MAX_SUBMITS_PER_RUN
+    if len(todo) > cap:
+        logger.info(f"单次最多提交 {cap} 篇（平台低频合规上限），其余请下次运行")
+        todo = todo[:cap]
+
+    submitted = failed = 0
+    for index, doi in enumerate(todo, 1):
+        logger.info(f"[{index}/{len(todo)}] {doi}")
+        title, mismatch = _resolve_assist_title(client, doi)
+        if mismatch:
+            logger.info("  智能提取返回的 DOI 不匹配，跳过（请人工核对后手动发布）")
+            failed += 1
+            continue
+        if not title:
+            logger.info(f"  无法获取文献标题，跳过。可手动发布: {MANUAL_CREATE_URL}")
+            failed += 1
+            continue
+
+        result = client.create_assist(doi, title)
+        success = bool(result.get("success"))
+        assists[doi] = {
+            "assist_id": result.get("assist_id", ""),
+            "detail_url": result.get("detail_url", ""),
+            "title": title,
+            "point": 10,
+            "status": "submitted" if success else "failed",
+            "submitted_at": _now_iso(),
+            "error": "" if success else str(result.get("message", "")),
+        }
+        save_state(args.o, state)
+        if success:
+            submitted += 1
+            logger.info(f"  求助已发布（消耗 10 积分）: {result.get('detail_url') or '详情页未知'}")
+        else:
+            failed += 1
+            logger.error(f"  发布失败: {result.get('message', '')}")
+        if index < len(todo):
+            time.sleep(ABLESCI_SUBMIT_SPACING)
+
+    logger.info(f"\n科研通提交完成: 成功 {submitted}，失败 {failed}，跳过 {already}")
+    logger.info("注意: 求助完结后文件仅保留 24 小时，请及时运行 pdfget --ablesci-collect 收取")
+
+
+def _collect_ablesci_file(
+    client: AbleSciClient,
+    doi: str,
+    status: dict[str, Any],
+    meta: dict[str, Any],
+    store: LocalPDFStore,
+    logger: Logger,
+) -> bool:
+    """必要时先采纳文件（DOI 校验通过才采纳），再下载到本地存档。"""
+    if status.get("awaiting_confirm") and status.get("assist_file_id"):
+        page_doi = str(status.get("doi") or "")
+        if page_doi and _normalize_ablesci_doi(page_doi) != _normalize_ablesci_doi(doi):
+            logger.error(
+                f"  详情页 DOI ({page_doi}) 与目标不一致，已跳过自动采纳，"
+                f"请人工确认: {status.get('detail_url')}"
+            )
+            return False
+        accepted = client.accept_file(str(status["assist_file_id"]))
+        if not accepted.get("success"):
+            logger.warning(
+                f"  自动采纳未成功: {accepted.get('message', '')}（可到详情页手动采纳）"
+            )
+
+    download_url = str(status.get("download_url") or "")
+    if not download_url:
+        logger.error(f"  未找到下载链接，请人工查看: {status.get('detail_url')}")
+        return False
+    path = store.path_for({"pmcid": "", "doi": doi})
+    result = client.download_file(download_url, path)
+    if result.get("success"):
+        meta["status"] = "collected"
+        meta["file_path"] = str(path)
+        meta["collected_at"] = _now_iso()
+        meta.setdefault("completed_at", _now_iso())
+        logger.info(f"  文件已保存: {path}")
+        return True
+    logger.error(f"  下载失败: {result.get('message', '')}")
+    return False
+
+
+def run_ablesci_collect_workflow(
+    args: AbleSciCollectWorkflowArgs,
+    *,
+    logger: Logger,
+    client_cls: type[AbleSciClient] = AbleSciClient,
+) -> None:
+    """轮询已提交的求助，下载已完成应助的 PDF 到输出目录。"""
+    logger.info("\n科研通求助收货")
+    client = _ablesci_client_or_none(logger, client_cls)
+    if client is None:
+        return
+
+    state = load_state(args.o)
+    assists = state["assists"]
+    pending = {doi: meta for doi, meta in assists.items() if entry_is_active(meta)}
+    if not pending:
+        logger.info("没有待收取的求助（可先用 --ablesci-submit 提交）")
+        return
+
+    store = LocalPDFStore(args.o)
+    collected = failed = waiting = 0
+    for index, (doi, meta) in enumerate(pending.items(), 1):
+        assist_id = str(meta.get("assist_id") or "")
+        if not assist_id:
+            logger.warning(f"[{index}/{len(pending)}] {doi} 缺少求助单号，跳过")
+            failed += 1
+            continue
+        logger.info(f"[{index}/{len(pending)}] 检查求助: {doi}")
+        status = client.get_assist_status(assist_id)
+        message = str(status.get("message") or "")
+        if "登录已过期" in message:
+            logger.error(message)
+            return
+
+        if status.get("file_deleted") or entry_expired(meta):
+            meta["status"] = "expired"
+            logger.warning("  求助文件已超过 24 小时窗口被删除（如仍需要请重新提交）")
+            failed += 1
+        elif status.get("file_ready"):
+            if _collect_ablesci_file(client, doi, status, meta, store, logger):
+                collected += 1
+            else:
+                failed += 1
+        elif status.get("state") == "completed":
+            meta["status"] = "completed"
+            meta.setdefault("completed_at", _now_iso())
+            logger.info("  求助已完结但暂无文件链接，稍后再试")
+            waiting += 1
+        else:
+            logger.info(f"  状态: {status.get('state', 'pending')}，继续等待")
+            waiting += 1
+        save_state(args.o, state)
+        if index < len(pending):
+            time.sleep(ABLESCI_COLLECT_SPACING)
+
+    logger.info(f"\n科研通收货完成: 成功 {collected}，等待中 {waiting}，失败/过期 {failed}")

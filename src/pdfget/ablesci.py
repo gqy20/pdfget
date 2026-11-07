@@ -1,0 +1,637 @@
+"""
+科研通（AbleSci.com）文献求助客户端
+
+仅作为全通道失败后的用户 opt-in 兜底：对 DOI 发布文献求助，
+AI 机器人自动应助后收货下载。凭据为用户自己的会话 Cookie。
+
+平台硬规则（实现必须遵守）：
+- 求助完结后文件仅保留 24 小时，超时自动删除
+- 高频/大批量发布属于破坏秩序，客户端内置提交间隔与单次上限
+- 本模块不存储密码，只保存用户浏览器的会话 Cookie
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import re
+import time
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import requests
+
+from .config import (
+    ABLESCI_BASE_URL,
+    ABLESCI_FILE_VALID_HOURS,
+    ABLESCI_TIMEOUT,
+    get_config_dir,
+)
+from .logger import get_logger
+
+MANUAL_CREATE_URL = f"{ABLESCI_BASE_URL}/assist/create"
+
+STATE_SCHEMA = "ablesci_state.v1"
+CREDENTIALS_FILENAME = "ablesci.json"
+
+# 求助进行中的状态集合（这些单子还需要继续跟踪）
+ACTIVE_STATUSES = ("submitted", "file_uploaded", "completed")
+
+# 登录页路径片段：详情/列表请求被重定向到它即会话过期
+_LOGIN_MARK = "/site/login"
+
+_CSRF_META_PATTERNS = (
+    re.compile(r'<meta[^>]+name=["\']csrf-token["\'][^>]+content=["\']([^"\']+)["\']'),
+    re.compile(r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+name=["\']csrf-token["\']'),
+)
+_DETAIL_ID_PATTERN = re.compile(r"[?&]id=([\w-]+)")
+_DOWNLOAD_HREF_PATTERN = re.compile(r'href=["\'](/assist/download[^"\']*)["\']')
+# 真实文件 ID 存于隐藏输入 <input class="assist-file-id" value="...">
+# 注意不要匹配 JS 代码里的字面量 'assist_file_id':assist_file_id
+_ASSIST_FILE_ID_PATTERNS = (
+    re.compile(
+        r'class=["\'][^"\']*assist-file-id[^"\']*["\'][^>]*value=["\']([\w-]+)["\']'
+    ),
+    re.compile(r'value=["\']([\w-]+)["\'][^>]*class=["\'][^"\']*assist-file-id'),
+)
+_PAGE_DOI_PATTERN = re.compile(r"\b(10\.\d{4,9}/[^\s<>\"']+)")
+
+
+# ---------------------------------------------------------------------------
+# Cookie 凭据存取
+# ---------------------------------------------------------------------------
+
+
+def get_credentials_path() -> Path:
+    """返回凭据文件路径：~/.config/pdfget/ablesci.json。"""
+    return get_config_dir() / CREDENTIALS_FILENAME
+
+
+def save_cookie(cookie: str) -> Path:
+    """把会话 Cookie 写入凭据文件（POSIX 上 0600 权限）。"""
+    path = get_credentials_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "cookie": cookie.strip(),
+        "verified_at": datetime.now().isoformat(timespec="seconds"),
+    }
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    # Windows 文件权限模型不同，主目录 ACL 默认即用户级
+    with contextlib.suppress(OSError):
+        path.chmod(0o600)
+    return path
+
+
+def load_cookie() -> str:
+    """从凭据文件读取 Cookie；文件缺失或损坏返回空串。"""
+    path = get_credentials_path()
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    return str(payload.get("cookie") or "")
+
+
+def delete_cookie() -> bool:
+    """删除凭据文件；返回是否存在过。"""
+    path = get_credentials_path()
+    if path.exists():
+        path.unlink()
+        return True
+    return False
+
+
+def resolve_ablesci_cookie() -> str:
+    """解析会话 Cookie：环境变量优先（实时读取），其次凭据文件；都没有返回空串。"""
+    env_cookie = os.environ.get("PDFGET_ABLESCI_COOKIE", "")
+    return (env_cookie or load_cookie()).strip()
+
+
+# ---------------------------------------------------------------------------
+# 求助状态文件（<output_dir>/ablesci_state.json）
+# ---------------------------------------------------------------------------
+
+
+def _state_path(output_dir: str | Path) -> Path:
+    return Path(output_dir) / "ablesci_state.json"
+
+
+def load_state(output_dir: str | Path) -> dict[str, Any]:
+    """读取求助状态文件；缺失或损坏时返回空骨架。"""
+    try:
+        payload = json.loads(_state_path(output_dir).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        payload = None
+    if not isinstance(payload, dict) or payload.get("schema") != STATE_SCHEMA:
+        payload = {}
+    return {
+        "schema": STATE_SCHEMA,
+        "updated_at": payload.get("updated_at") or "",
+        "assists": dict(payload.get("assists") or {}),
+    }
+
+
+def save_state(output_dir: str | Path, state: dict[str, Any]) -> Path:
+    """写出求助状态文件；只包含 DOI/求助单号/状态，无任何凭据。"""
+    state["schema"] = STATE_SCHEMA
+    state["updated_at"] = datetime.now().isoformat(timespec="seconds")
+    path = _state_path(output_dir)
+    path.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+    return path
+
+
+def entry_is_active(entry: dict[str, Any] | None) -> bool:
+    """该求助是否仍在跟踪期内（已提交、未收货/未过期）。"""
+    if not entry:
+        return False
+    return entry.get("status") in ACTIVE_STATUSES
+
+
+def entry_expired(entry: dict[str, Any]) -> bool:
+    """按 24 小时窗口判断已完成的求助是否已过收货期。"""
+    completed_at = entry.get("completed_at") or ""
+    if not completed_at:
+        return False
+    try:
+        completed = datetime.fromisoformat(completed_at)
+    except ValueError:
+        return False
+    return datetime.now() - completed > timedelta(hours=ABLESCI_FILE_VALID_HOURS)
+
+
+# ---------------------------------------------------------------------------
+# 客户端
+# ---------------------------------------------------------------------------
+
+
+class AbleSciClient:
+    """科研通会话客户端 —— 以用户 Cookie 驱动的薄封装。
+
+    Public API:
+
+    - ``verify_session()``
+    - ``smart_lookup(identifier)``
+    - ``create_assist(doi, title, *, url="")``
+    - ``get_assist_status(assist_id)``
+    - ``accept_file(assist_file_id)``
+    - ``download_file(href, save_path)``
+    """
+
+    def __init__(
+        self,
+        cookie: str,
+        session: requests.Session | None = None,
+    ):
+        self.cookie = (cookie or "").strip()
+        self.session = session if session is not None else requests.Session()
+        if self.cookie:
+            self.session.headers["Cookie"] = self.cookie
+        self.logger = get_logger(__name__)
+        self._csrf = ""
+
+    # -- 会话 ----------------------------------------------------------------
+
+    def verify_session(self) -> bool:
+        """GET 我的求助页，被重定向到登录页即会话过期。"""
+        try:
+            response = self.session.get(
+                f"{ABLESCI_BASE_URL}/my/assist-my",
+                timeout=ABLESCI_TIMEOUT,
+                allow_redirects=False,
+            )
+        except requests.RequestException as exc:
+            self.logger.debug(f"科研通会话验证请求失败: {exc}")
+            return False
+        if response.status_code in (301, 302, 303, 307, 308):
+            return _LOGIN_MARK not in str(response.headers.get("Location", ""))
+        return response.status_code == 200
+
+    # -- 智能提取（官方元数据补全） ------------------------------------------
+
+    def smart_lookup(self, identifier: str) -> dict[str, Any] | None:
+        """官方"智能提取文献信息"：onekey-query 异步任务 → 轮询状态。"""
+        csrf = self._ensure_csrf()
+        if not csrf:
+            return None
+        queued = self._post_json(
+            f"{ABLESCI_BASE_URL}/assist/onekey-query", {"onekey": identifier}
+        )
+        if not queued or queued.get("code") != 0 or not queued.get("job_uuid"):
+            self.logger.debug(f"智能提取任务创建失败: {identifier}")
+            return None
+
+        job_uuid = str(queued["job_uuid"])
+        deadline = time.time() + 45
+        while time.time() < deadline:
+            status = self._post_json(
+                f"{ABLESCI_BASE_URL}/assist/paper-lookup-status", {"job_uuid": job_uuid}
+            )
+            if not status:
+                return None
+            if status.get("status") in ("queued", "running"):
+                time.sleep(1.5)
+                continue
+            data = status.get("data")
+            if status.get("status") == "succeeded" and isinstance(data, dict):
+                return data
+            return None
+        self.logger.debug(f"智能提取轮询超时: {identifier}")
+        return None
+
+    # -- 发布求助 ------------------------------------------------------------
+
+    def create_assist(
+        self, doi: str, title: str, *, url: str = "", point: int = 10
+    ) -> dict[str, Any]:
+        """发布一条文献求助；防御式解析 JSON 与 302 两种响应形态。"""
+        result: dict[str, Any] = {
+            "success": False,
+            "assist_id": "",
+            "detail_url": "",
+            "message": "",
+        }
+        csrf = self._ensure_csrf()
+        if not csrf:
+            result["message"] = "无法获取表单令牌（页面结构可能已变化）"
+            return result
+
+        data = {
+            "_csrf": csrf,
+            "onekey": "",
+            "Assist[doi]": doi,
+            "Assist[title]": title,
+            "Assist[url]": url,
+            "Assist[type]": "1",  # 期刊论文
+            "Assist[point]": str(point),
+            "Assist[note]": "",
+            "Assist[remark]": "",
+            "Assist[suppl]": "0",  # 只需要正文
+            "Assist[close_at]": (datetime.now() + timedelta(days=5)).strftime(
+                "%Y-%m-%d %H:%M:%S"
+            ),
+        }
+        try:
+            response = self.session.post(
+                MANUAL_CREATE_URL,
+                data=data,
+                timeout=ABLESCI_TIMEOUT,
+                allow_redirects=False,
+            )
+        except requests.RequestException as exc:
+            result["message"] = f"网络错误: {exc}"
+            return result
+
+        # 形态一：302 重定向到详情页
+        if response.status_code in (301, 302, 303, 307, 308):
+            location = str(response.headers.get("Location", ""))
+            match = _DETAIL_ID_PATTERN.search(location)
+            if match:
+                result.update(
+                    success=True,
+                    assist_id=match.group(1),
+                    detail_url=f"{ABLESCI_BASE_URL}/assist/detail?id={match.group(1)}",
+                )
+                return result
+            if _LOGIN_MARK in location:
+                result["message"] = "登录已过期，请重新运行 pdfget --ablesci-login"
+                return result
+            result["message"] = f"提交后被重定向到: {location or '未知位置'}"
+            return result
+
+        # 形态二：JSON 响应（code==0 视为成功）
+        try:
+            payload = response.json()
+        except ValueError:
+            payload = None
+        if isinstance(payload, dict):
+            if payload.get("code") == 0:
+                assist_id = self._extract_id_from_payload(payload)
+                if not assist_id:
+                    # 真实响应可能不带单号：从“我的求助”列表按标题兜底匹配
+                    assist_id = self._lookup_assist_id_by_title(title)
+                result.update(
+                    success=True,
+                    assist_id=assist_id,
+                    detail_url=(
+                        f"{ABLESCI_BASE_URL}/assist/detail?id={assist_id}"
+                        if assist_id
+                        else ""
+                    ),
+                    message=str(payload.get("msg") or payload.get("message") or ""),
+                )
+                return result
+            result["message"] = str(
+                payload.get("msg")
+                or payload.get("message")
+                or f"站方返回 code={payload.get('code')}"
+            )
+            return result
+
+        # 形态三：HTML 响应
+        if response.status_code == 200 and _LOGIN_MARK in response.url:
+            result["message"] = "登录已过期，请重新运行 pdfget --ablesci-login"
+            return result
+        if response.status_code == 200:
+            result["message"] = (
+                "提交返回了未知页面结构（站点可能已改版）。"
+                f"请手动发布: {MANUAL_CREATE_URL}"
+            )
+            return result
+        result["message"] = f"提交失败: HTTP {response.status_code}"
+        return result
+
+    # -- 收货 ----------------------------------------------------------------
+
+    def get_assist_status(self, assist_id: str) -> dict[str, Any]:
+        """解析求助详情页：状态、文件就绪/已删、下载链接、文件 ID。"""
+        detail_url = f"{ABLESCI_BASE_URL}/assist/detail?id={assist_id}"
+        status: dict[str, Any] = {
+            "assist_id": assist_id,
+            "detail_url": detail_url,
+            "state": "unknown",
+            "file_ready": False,
+            "file_deleted": False,
+            "awaiting_confirm": False,
+            "download_url": "",
+            "assist_file_id": "",
+            "doi": "",
+            "message": "",
+        }
+        try:
+            response = self.session.get(detail_url, timeout=ABLESCI_TIMEOUT)
+        except requests.RequestException as exc:
+            status["message"] = f"网络错误: {exc}"
+            return status
+        if response.status_code != 200:
+            status["message"] = f"详情页请求失败: HTTP {response.status_code}"
+            return status
+
+        html = response.text
+        text = re.sub(r"<[^>]+>", " ", html)
+
+        if _LOGIN_MARK in str(response.url) or "请先登录" in text:
+            status["message"] = "登录已过期，请重新运行 pdfget --ablesci-login"
+            return status
+
+        status["file_deleted"] = (
+            "文件已从服务器自动删除" in text or "文件已删除" in text
+        )
+        href_match = _DOWNLOAD_HREF_PATTERN.search(html)
+        if href_match:
+            status["file_ready"] = True
+            status["download_url"] = href_match.group(1)
+        for file_id_pattern in _ASSIST_FILE_ID_PATTERNS:
+            file_id_match = file_id_pattern.search(html)
+            if file_id_match:
+                status["assist_file_id"] = file_id_match.group(1)
+                break
+
+        doi_match = _PAGE_DOI_PATTERN.search(html)
+        if doi_match:
+            status["doi"] = doi_match.group(1).rstrip(".,;)")
+
+        # 状态判定顺序：文件已删 > 有文件 > 页面状态文案
+        if status["file_deleted"]:
+            status["state"] = "expired"
+        elif status["file_ready"]:
+            status["state"] = "completed"
+            status["awaiting_confirm"] = "待确认" in text
+        elif "已完结" in text:
+            status["state"] = "completed"
+        elif "待确认" in text:
+            status["state"] = "awaiting_confirm"
+        else:
+            status["state"] = "pending"
+        return status
+
+    def accept_file(self, assist_file_id: str) -> dict[str, Any]:
+        """采纳应助文件（仅在 DOI 匹配验证通过后由工作流调用）。"""
+        result = {"success": False, "message": ""}
+        csrf = self._ensure_csrf()
+        if not csrf:
+            result["message"] = "无法获取表单令牌"
+            return result
+        try:
+            response = self.session.post(
+                f"{ABLESCI_BASE_URL}/assist/file-handle",
+                data={
+                    "_csrf": csrf,
+                    "assist_file_id": assist_file_id,
+                    "note": "",
+                    "type": "accept",
+                },
+                timeout=ABLESCI_TIMEOUT,
+                allow_redirects=False,
+            )
+        except requests.RequestException as exc:
+            result["message"] = f"网络错误: {exc}"
+            return result
+        try:
+            payload = response.json()
+        except ValueError:
+            if response.status_code == 200:
+                result["success"] = True
+                return result
+            result["message"] = f"采纳请求失败: HTTP {response.status_code}"
+            return result
+        if isinstance(payload, dict) and payload.get("code") == 0:
+            result["success"] = True
+            return result
+        result["message"] = str(
+            (payload or {}).get("msg") if isinstance(payload, dict) else "采纳被拒绝"
+        )
+        return result
+
+    def download_file(self, href: str, save_path: str | Path) -> dict[str, Any]:
+        """解析下载令牌并流式保存应助文件，校验 PDF 魔数。"""
+        result: dict[str, Any] = {
+            "success": False,
+            "path": str(save_path),
+            "message": "",
+        }
+        url, error = self._resolve_download_url(href)
+        if error:
+            result["message"] = error
+            return result
+        assert url is not None
+        try:
+            response = self.session.get(url, timeout=ABLESCI_TIMEOUT, stream=True)
+            response.raise_for_status()
+        except requests.RequestException as exc:
+            result["message"] = f"下载失败: {exc}"
+            return result
+        path = Path(save_path)
+        try:
+            first_chunk = True
+            with open(path, "wb") as fp:
+                for chunk in response.iter_content(chunk_size=8192):
+                    if not chunk:
+                        continue
+                    if first_chunk:
+                        if not chunk.lstrip().startswith(b"%PDF"):
+                            result["message"] = "响应不是 PDF 文件（可能是错误页）"
+                            fp.close()
+                            path.unlink(missing_ok=True)
+                            return result
+                        first_chunk = False
+                    fp.write(chunk)
+        except OSError as exc:
+            result["message"] = f"写入失败: {exc}"
+            path.unlink(missing_ok=True)
+            return result
+        if first_chunk:
+            result["message"] = "下载内容为空"
+            path.unlink(missing_ok=True)
+            return result
+        result["success"] = True
+        return result
+
+    # -- 内部 ----------------------------------------------------------------
+
+    def _resolve_download_url(self, href: str) -> tuple[str | None, str]:
+        """把 /assist/download 链接解析为带令牌的真实下载地址。
+
+        真实链路（2026-11 现场校准）：中转页内嵌 ``const config = {...}``
+        （含 hashid 与 tokenUrl）→ POST tokenUrl 换取一次性 token →
+        ``GET {host}?token=...``。若中转页直接返回文件流（未来可能的
+        站点改版），则原样返回链接。
+        """
+        page_url = href if href.startswith("http") else f"{ABLESCI_BASE_URL}{href}"
+        try:
+            page = self.session.get(page_url, timeout=ABLESCI_TIMEOUT)
+            page.raise_for_status()
+        except requests.RequestException as exc:
+            return None, f"下载中转页请求失败: {exc}"
+
+        content_type = str(page.headers.get("content-type") or "").lower()
+        if "text/html" not in content_type:
+            return page_url, ""  # 直接就是文件流
+
+        config_match = re.search(r"const\s+config\s*=\s*(\{.*?\});", page.text, re.S)
+        if not config_match:
+            return None, "下载页缺少配置（站点可能已改版），请到浏览器手动下载"
+        try:
+            config = json.loads(config_match.group(1))
+        except ValueError:
+            return None, "下载页配置解析失败（站点可能已改版）"
+        if not isinstance(config, dict):
+            return None, "下载页配置格式异常"
+        hashid = str(config.get("hashid") or "")
+        token_url = str(config.get("tokenUrl") or "/file/request-download-token")
+        default_server = str(config.get("defaultServerId") or "0")
+        if not hashid:
+            return None, "下载页缺少文件标识（站点可能已改版）"
+
+        csrf = self._ensure_csrf()
+        if not csrf:
+            return None, "无法获取表单令牌"
+        try:
+            response = self.session.post(
+                f"{ABLESCI_BASE_URL}{token_url}",
+                data={
+                    "_csrf": csrf,
+                    "type": "assistFile",
+                    "id": hashid,
+                    "channel": "normal",
+                    "highspeed": "0",
+                    "fallback": "0",
+                    "file_server": default_server,
+                    "remove_sensitive": "1",
+                },
+                timeout=ABLESCI_TIMEOUT,
+            )
+        except requests.RequestException as exc:
+            return None, f"下载令牌请求失败: {exc}"
+        try:
+            payload = response.json()
+        except ValueError:
+            return None, f"下载令牌响应异常: HTTP {response.status_code}"
+        if not isinstance(payload, dict) or payload.get("code") != 0:
+            message = (
+                str(payload.get("msg") or payload.get("message") or "")
+                if isinstance(payload, dict)
+                else f"HTTP {response.status_code}"
+            )
+            return None, f"获取下载令牌失败: {message}"
+        data = payload.get("data") or {}
+        host = str(data.get("host") or "")
+        token = str(data.get("token") or "")
+        if not host or not token:
+            return None, "下载令牌响应缺少下载地址"
+        resolved = host if host.startswith("http") else f"{ABLESCI_BASE_URL}{host}"
+        separator = "&" if "?" in resolved else "?"
+        return f"{resolved}{separator}token={token}", ""
+
+    def _ensure_csrf(self) -> str:
+        """惰性获取并缓存表单令牌（登录页 meta 标签）。"""
+        if self._csrf:
+            return self._csrf
+        try:
+            response = self.session.get(MANUAL_CREATE_URL, timeout=ABLESCI_TIMEOUT)
+        except requests.RequestException as exc:
+            self.logger.debug(f"获取 CSRF 失败: {exc}")
+            return ""
+        if response.status_code != 200:
+            return ""
+        for pattern in _CSRF_META_PATTERNS:
+            match = pattern.search(response.text)
+            if match:
+                self._csrf = match.group(1)
+                return self._csrf
+        self.logger.debug("未在页面中找到 csrf-token meta 标签")
+        return ""
+
+    def _post_json(self, url: str, data: dict[str, Any]) -> dict[str, Any] | None:
+        """带 CSRF 的表单 POST，返回 JSON 或 None（异常全部吞掉）。"""
+        payload = {"_csrf": self._csrf, **data}
+        try:
+            response = self.session.post(url, data=payload, timeout=ABLESCI_TIMEOUT)
+        except requests.RequestException as exc:
+            self.logger.debug(f"POST 失败 {url}: {exc}")
+            return None
+        try:
+            result = response.json()
+        except ValueError:
+            self.logger.debug(f"POST 响应不是 JSON {url}: HTTP {response.status_code}")
+            return None
+        return result if isinstance(result, dict) else None
+
+    def _lookup_assist_id_by_title(self, title: str) -> str:
+        """发布成功但响应未含单号时，从“我的求助”列表按标题兜底匹配最新一单。"""
+        try:
+            response = self.session.get(
+                f"{ABLESCI_BASE_URL}/my/assist-my", timeout=ABLESCI_TIMEOUT
+            )
+        except requests.RequestException as exc:
+            self.logger.debug(f"兜底匹配求助单号失败: {exc}")
+            return ""
+        if response.status_code != 200:
+            return ""
+        fragment = " ".join(title.split()).lower()[:40]
+        if not fragment:
+            return ""
+        for match in re.finditer(r"/assist/detail\?id=([\w-]+)", response.text):
+            context = response.text[match.start() : match.start() + 1500].lower()
+            if fragment in context:
+                return match.group(1)
+        return ""
+
+    @staticmethod
+    def _extract_id_from_payload(payload: dict[str, Any]) -> str:
+        """从 JSON 成功响应里尽力提取求助单 ID。"""
+        for key in ("id", "assist_id"):
+            value = payload.get(key)
+            if value:
+                return str(value)
+        data = payload.get("data")
+        if isinstance(data, dict):
+            for key in ("id", "assist_id"):
+                if data.get(key):
+                    return str(data[key])
+        for value in (payload.get("url"), payload.get("msg"), payload.get("message")):
+            match = _DETAIL_ID_PATTERN.search(str(value or ""))
+            if match:
+                return match.group(1)
+        return ""
