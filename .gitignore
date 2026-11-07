@@ -141,6 +141,12 @@ dmypy.json
 # Data files - 完全忽略data文件夹
 data/
 
+# 运行产物：PDF 输出、下载计划、运行报告、科研通求助状态
+pdfs/
+
+# 本地会话目录
+.zcode/
+
 # 统计报告（临时生成的）
 pmcid_report.md
 pmcid_stats_*.json
