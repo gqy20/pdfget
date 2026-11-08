@@ -18,6 +18,7 @@ import os
 import re
 import time
 from datetime import datetime, timedelta
+from html import unescape
 from pathlib import Path
 from typing import Any
 
@@ -172,6 +173,7 @@ class AbleSciClient:
     Public API:
 
     - ``verify_session()``
+    - ``get_points()``
     - ``sign_in()``
     - ``smart_lookup(identifier)``
     - ``create_assist(doi, title, *, url="")``
@@ -208,6 +210,30 @@ class AbleSciClient:
         if response.status_code in (301, 302, 303, 307, 308):
             return _LOGIN_MARK not in str(response.headers.get("Location", ""))
         return response.status_code == 200
+
+    def get_points(self) -> int | None:
+        """读取当前账号余额；读取失败或无法唯一识别时返回 None，不猜测积分。"""
+        try:
+            response = self.session.get(
+                f"{ABLESCI_BASE_URL}/my/point", timeout=ABLESCI_TIMEOUT
+            )
+        except requests.RequestException:
+            return None
+        if response.status_code != 200 or _LOGIN_MARK in str(response.url):
+            return None
+        visible = re.sub(
+            r"<!--.*?-->|<(script|style)\b[^>]*>.*?</\1\s*>",
+            " ",
+            response.text,
+            flags=re.S | re.I,
+        )
+        visible = unescape(re.sub(r"<[^>]+>", " ", visible))
+        matches = re.findall(
+            r"您当前的总积分为\s*[：:]\s*(\d+(?:,\d{3})*)(?![\d.,])", visible
+        )
+        if len(matches) != 1:
+            return None
+        return int(matches[0].replace(",", ""))
 
     # -- 每日签到（幂等，顺手收益） ------------------------------------------
 
@@ -260,6 +286,10 @@ class AbleSciClient:
         queued = self._post_json(
             f"{ABLESCI_BASE_URL}/assist/onekey-query", {"onekey": identifier}
         )
+        if queued and queued.get("code") == 0:
+            data = queued.get("data")
+            if isinstance(data, dict) and data.get("title"):
+                return data
         if not queued or queued.get("code") != 0 or not queued.get("job_uuid"):
             self.logger.debug(f"智能提取任务创建失败: {identifier}")
             return None
@@ -563,23 +593,55 @@ class AbleSciClient:
         hashid = str(config.get("hashid") or "")
         token_url = str(config.get("tokenUrl") or "/file/request-download-token")
         default_server = str(config.get("defaultServerId") or "0")
+        requested_server = os.environ.get("PDFGET_ABLESCI_FILE_SERVER", "").strip()
+        if requested_server:
+            available = {
+                str(server.get("id"))
+                for server in config.get("normalServers", [])
+                if isinstance(server, dict)
+            }
+            if requested_server not in available:
+                return None, "指定的科研通普通下载线路不在当前页面可用列表中"
+            default_server = requested_server
         if not hashid:
             return None, "下载页缺少文件标识（站点可能已改版）"
 
         csrf = self._ensure_csrf()
         if not csrf:
             return None, "无法获取表单令牌"
+        points = self.get_points()
+        channel = "highspeed" if points is not None and points >= 500 else "normal"
+        if channel == "highspeed":
+            self.logger.info(f"科研通当前积分 {points}，优先使用免积分高速通道")
+        elif points is None:
+            self.logger.info("无法确认科研通当前积分，使用免积分普通通道")
+        else:
+            self.logger.info(f"科研通当前积分 {points}，使用免积分普通通道")
+        url, error = self._request_download_url(
+            hashid, token_url, channel, default_server
+        )
+        if error and channel == "highspeed":
+            self.logger.warning("免费高速入口暂不可用，改用普通通道")
+            return self._request_download_url(
+                hashid, token_url, "normal", default_server
+            )
+        return url, error
+
+    def _request_download_url(
+        self, hashid: str, token_url: str, channel: str, normal_server: str
+    ) -> tuple[str | None, str]:
+        """沿用网站令牌参数；高速只由已确认 >=500 分的分支调用。"""
         try:
             response = self.session.post(
                 f"{ABLESCI_BASE_URL}{token_url}",
                 data={
-                    "_csrf": csrf,
+                    "_csrf": self._csrf,
                     "type": "assistFile",
                     "id": hashid,
-                    "channel": "normal",
-                    "highspeed": "0",
+                    "channel": channel,
+                    "highspeed": "0" if channel == "normal" else "1",
                     "fallback": "0",
-                    "file_server": default_server,
+                    "file_server": normal_server if channel == "normal" else "0",
                     "remove_sensitive": "1",
                 },
                 timeout=ABLESCI_TIMEOUT,
@@ -597,7 +659,9 @@ class AbleSciClient:
                 else f"HTTP {response.status_code}"
             )
             return None, f"获取下载令牌失败: {message}"
-        data = payload.get("data") or {}
+        data = payload.get("data")
+        if not isinstance(data, dict):
+            return None, "下载令牌响应缺少下载地址"
         host = str(data.get("host") or "")
         token = str(data.get("token") or "")
         if not host or not token:

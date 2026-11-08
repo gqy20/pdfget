@@ -194,6 +194,20 @@ class TestAbleSciClient:
         post_calls = [c for c in session.calls if c[0] == "POST"]
         assert post_calls[0][2]["data"]["_csrf"] == "TOKEN123"
 
+    def test_smart_lookup_immediate_metadata(self):
+        metadata = {"title": "A Paper", "doi": "10.1000/test"}
+        session = FakeSession(
+            [
+                ("GET assist/create", _resp(200, text=CSRF_HTML)),
+                ("onekey-query", _resp(200, json_data={"code": 0, "data": metadata})),
+            ]
+        )
+        assert (
+            AbleSciClient("k=v", session=session).smart_lookup("10.1000/test")
+            == metadata
+        )
+        assert len([call for call in session.calls if call[0] == "POST"]) == 1
+
     def test_smart_lookup_polls_until_running(self):
         schedules = [
             _resp(200, json_data={"status": "queued"}),
@@ -410,6 +424,7 @@ class TestAbleSciClient:
             [
                 ("GET assist/create", _resp(200, text=CSRF_HTML)),
                 ("GET assist/download", page),
+                ("GET my/point", _resp(200)),
                 ("POST request-download-token", token_resp),
                 ("GET file/download", file_resp),
             ]
@@ -425,6 +440,51 @@ class TestAbleSciClient:
         assert post_calls[0][2]["data"]["type"] == "assistFile"
         final_get = session.calls[-1]
         assert final_get[1].endswith("/file/download?token=TK1")
+
+    def test_download_server_override(self, monkeypatch):
+        monkeypatch.setenv("PDFGET_ABLESCI_FILE_SERVER", "3")
+        page = _resp(
+            200,
+            text='<script>const config = {"hashid":"H1","defaultServerId":"2","normalServers":[{"id":"2"},{"id":"3"}]};</script>',
+            headers={"content-type": "text/html"},
+        )
+        session = FakeSession(
+            [
+                ("GET assist/download", page),
+                ("GET assist/create", _resp(200, text=CSRF_HTML)),
+                ("GET my/point", _resp(200)),
+                (
+                    "POST request-download-token",
+                    _resp(
+                        200,
+                        json_data={
+                            "code": 0,
+                            "data": {"host": "/file/download", "token": "TK1"},
+                        },
+                    ),
+                ),
+            ]
+        )
+        url, error = AbleSciClient("k=v", session=session)._resolve_download_url(
+            "/assist/download?id=H1"
+        )
+        assert not error
+        assert url.endswith("token=TK1")
+        assert session.calls[-1][2]["data"]["file_server"] == "3"
+
+    def test_download_server_override_rejects_unavailable(self, monkeypatch):
+        monkeypatch.setenv("PDFGET_ABLESCI_FILE_SERVER", "99")
+        page = _resp(
+            200,
+            text='<script>const config = {"hashid":"H1","normalServers":[{"id":"2"}]};</script>',
+            headers={"content-type": "text/html"},
+        )
+        session = FakeSession([("GET assist/download", page)])
+        url, error = AbleSciClient("k=v", session=session)._resolve_download_url(
+            "/assist/download?id=H1"
+        )
+        assert url is None and error
+        assert len(session.calls) == 1
 
     def test_download_file_success(self, tmp_path):
         response = _resp(200)
@@ -456,6 +516,144 @@ class TestAbleSciClient:
             "/assist/download?id=1", tmp_path / "empty.pdf"
         )
         assert result["success"] is False
+
+
+class TestFreeHighspeed:
+    @pytest.mark.parametrize(
+        "text, expected",
+        [
+            ("您当前的总积分为：<i></i><span>556</span>", 556),
+            ("您当前的总积分为: 500", 500),
+            ("您当前的总积分为：1,234", 1234),
+            ("您当前的总积分为：0", 0),
+            ("用户积分≥500，免积分。历史积分 1000", None),
+            ("您当前的总积分为：499.5", None),
+            ("您当前的总积分为：-1", None),
+            ("您当前的总积分为：500 您当前的总积分为：499", None),
+            ("<script>您当前的总积分为：999</script>您当前的总积分为：499", 499),
+            ("<!-- 您当前的总积分为：999 -->您当前的总积分为：499", 499),
+        ],
+    )
+    def test_reads_only_current_points(self, text, expected):
+        session = FakeSession([("GET my/point", _resp(200, text=text))])
+        assert AbleSciClient("k=v", session=session).get_points() == expected
+
+    @pytest.mark.parametrize(
+        "response",
+        [
+            _resp(403, text="您当前的总积分为：999"),
+            _resp(
+                200,
+                text="您当前的总积分为：999",
+                url="https://www.ablesci.com/site/login",
+            ),
+            requests.Timeout("offline"),
+        ],
+    )
+    def test_points_failure_is_unknown(self, response):
+        session = FakeSession([("GET my/point", response)])
+        assert AbleSciClient("k=v", session=session).get_points() is None
+
+    def _download_routes(self, points_response, token_response):
+        page = _resp(
+            200,
+            text='<script>const config = {"hashid":"H1","defaultServerId":"3"};</script>',
+            headers={"content-type": "text/html"},
+        )
+        return [
+            ("GET assist/download", page),
+            ("GET assist/create", _resp(200, text=CSRF_HTML)),
+            ("GET my/point", points_response),
+            ("POST request-download-token", token_response),
+        ]
+
+    @pytest.mark.parametrize("points", [0, 499, 500, 501, None])
+    def test_auto_channel_at_threshold(self, points):
+        text = "" if points is None else f"您当前的总积分为：{points}"
+        token = _resp(
+            200,
+            json_data={"code": 0, "data": {"host": "/file/download", "token": "TK1"}},
+        )
+        session = FakeSession(self._download_routes(_resp(200, text=text), token))
+        url, error = AbleSciClient("k=v", session=session)._resolve_download_url(
+            "/assist/download?id=H1"
+        )
+        assert not error and url.endswith("token=TK1")
+        payload = session.calls[-1][2]["data"]
+        highspeed = points is not None and points >= 500
+        assert payload["channel"] == ("highspeed" if highspeed else "normal")
+        assert payload["highspeed"] == ("1" if highspeed else "0")
+        assert payload["file_server"] == ("0" if highspeed else "3")
+        assert payload["remove_sensitive"] == "1"
+
+    def test_network_failure_does_not_request_paid_highspeed(self):
+        token = _resp(
+            200,
+            json_data={"code": 0, "data": {"host": "/file/download", "token": "TK1"}},
+        )
+        session = FakeSession(self._download_routes(requests.Timeout("offline"), token))
+        url, error = AbleSciClient("k=v", session=session)._resolve_download_url(
+            "/assist/download?id=H1"
+        )
+        assert url and not error
+        assert session.calls[-1][2]["data"]["channel"] == "normal"
+
+    def test_refreshes_points_for_each_file(self):
+        balances = [
+            _resp(200, text="您当前的总积分为：500"),
+            _resp(200, text="您当前的总积分为：499"),
+        ]
+        token = _resp(
+            200,
+            json_data={"code": 0, "data": {"host": "/file/download", "token": "TK1"}},
+        )
+        session = FakeSession(
+            self._download_routes(lambda kwargs: balances.pop(0), token)
+        )
+        client = AbleSciClient("k=v", session=session)
+        for _ in range(2):
+            assert not client._resolve_download_url("/assist/download?id=H1")[1]
+        posts = [call[2]["data"] for call in session.calls if call[0] == "POST"]
+        assert [post["channel"] for post in posts] == ["highspeed", "normal"]
+        assert not balances
+
+    @pytest.mark.parametrize(
+        "failure",
+        [
+            requests.Timeout("offline"),
+            _resp(403),
+            _resp(200, json_data={"code": 1, "msg": "not available"}),
+            _resp(200, json_data={"code": 0, "data": []}),
+        ],
+    )
+    def test_highspeed_token_failure_falls_back_to_normal(self, failure):
+        responses = [
+            failure,
+            _resp(
+                200,
+                json_data={
+                    "code": 0,
+                    "data": {"host": "/file/download", "token": "NORMAL"},
+                },
+            ),
+        ]
+        session = FakeSession(
+            self._download_routes(
+                _resp(200, text="您当前的总积分为：500"),
+                lambda kwargs: responses.pop(0),
+            )
+        )
+        url, error = AbleSciClient("k=v", session=session)._resolve_download_url(
+            "/assist/download?id=H1"
+        )
+        assert not error and url.endswith("token=NORMAL")
+        posts = [call[2]["data"] for call in session.calls if call[0] == "POST"]
+        assert [
+            (post["channel"], post["highspeed"], post["file_server"]) for post in posts
+        ] == [
+            ("highspeed", "1", "0"),
+            ("normal", "0", "3"),
+        ]
 
 
 class TestSignIn:
