@@ -1012,3 +1012,243 @@ class TestEmitFailedDois:
             cw.emit_failed_dois(Mock(), results, str(tmp_path), plan_entries=[]) is None
         )
         assert not (tmp_path / "failed_dois.csv").exists()
+
+
+class TestAssistClient:
+    """应助客户端方法（大厅扫描 / brief / 上传）"""
+
+    HALL_HTML = (
+        '<a href="/assist/detail?id=Aaa111">x</a>'
+        '<a href="https://www.ablesci.com/assist/detail?id=Bbb222">y</a>'
+        '<a href="/assist/detail?id=Aaa111#assist-timeline">dup</a>'
+    )
+
+    def test_list_waiting_assists_dedupes(self):
+        session = FakeSession([("assist/index", _resp(200, text=self.HALL_HTML))])
+        ids = AbleSciClient("k=v", session=session).list_waiting_assists()
+        assert ids == ["Aaa111", "Bbb222"]
+
+    def test_list_waiting_stops_on_error(self):
+        session = FakeSession([("assist/index", requests.ConnectionError("boom"))])
+        assert AbleSciClient("k=v", session=session).list_waiting_assists() == []
+
+    def test_brief_parses_fields(self):
+        html = (
+            "<html><body>求助中 <td>悬赏 50 积分</td>"
+            "标题 CRISPR Review 网址"
+            "<div>DOI\t 10.1000/wanted 复制 doi</div></body></html>"
+        )
+        session = FakeSession([("assist/detail", _resp(200, text=html))])
+        brief = AbleSciClient("k=v", session=session).get_assist_brief("Aaa")
+        assert brief["doi"] == "10.1000/wanted"
+        assert brief["point"] == 50
+        assert brief["waiting"] is True
+        assert brief["is_own"] is False
+
+    def test_brief_detects_own_request(self):
+        html = (
+            "<html><body>求助中 采纳文件 驳回文件"
+            "<div>DOI 10.1000/mine 复制 doi</div></body></html>"
+        )
+        session = FakeSession([("assist/detail", _resp(200, text=html))])
+        brief = AbleSciClient("k=v", session=session).get_assist_brief("X")
+        assert brief["is_own"] is True
+
+    def test_brief_login_expired(self):
+        # requests 默认跟随重定向：302 落到登录页后以 200 + 登录 URL 呈现
+        session = FakeSession(
+            [
+                (
+                    "assist/detail",
+                    _resp(
+                        200, text="请先登录", url="https://www.ablesci.com/site/login"
+                    ),
+                )
+            ]
+        )
+        brief = AbleSciClient("k=v", session=session).get_assist_brief("X")
+        assert "登录已过期" in brief["message"]
+
+    def test_upload_json_success(self, tmp_path):
+        pdf = tmp_path / "a.pdf"
+        pdf.write_bytes(b"%PDF-1.4 test")
+        session = FakeSession(
+            [
+                ("GET assist/create", _resp(200, text=CSRF_HTML)),
+                (
+                    "POST assist/upload",
+                    _resp(200, json_data={"code": 0, "msg": "上传成功"}),
+                ),
+            ]
+        )
+        result = AbleSciClient("k=v", session=session).upload_assist_file("Aaa", pdf)
+        assert result["success"] is True
+        post = [c for c in session.calls if c[0] == "POST"][0]
+        assert post[2]["data"]["assist_id"] == "Aaa"
+        assert len(post[2]["data"]["file_md5"]) == 32
+        assert post[2]["data"]["filesize"] == str(pdf.stat().st_size)
+        assert "file" in post[2]["files"]
+
+    def test_upload_rejected(self, tmp_path):
+        pdf = tmp_path / "a.pdf"
+        pdf.write_bytes(b"%PDF-1.4 x")
+        session = FakeSession(
+            [
+                ("GET assist/create", _resp(200, text=CSRF_HTML)),
+                (
+                    "POST assist/upload",
+                    _resp(200, json_data={"code": 1, "msg": "文件类型不允许"}),
+                ),
+            ]
+        )
+        result = AbleSciClient("k=v", session=session).upload_assist_file("Aaa", pdf)
+        assert result["success"] is False
+        assert "文件类型" in result["message"]
+
+    def test_upload_missing_file(self, tmp_path):
+        session = FakeSession([])
+        result = AbleSciClient("k=v", session=session).upload_assist_file(
+            "Aaa", tmp_path / "ghost.pdf"
+        )
+        assert result["success"] is False
+
+
+class TestAssistWorkflow:
+    """--ablesci-assist 守门工作流"""
+
+    class _Resolver:
+        def __init__(self, mapping):
+            self.mapping = mapping
+
+        def resolve_oa_pdfs(self, dois):
+            return {d: self.mapping[d] for d in dois if d in self.mapping}
+
+    def _client_cls(self, script: dict):
+        class FakeAssistClient:
+            def __init__(self, cookie: str):
+                pass
+
+            def verify_session(self) -> bool:
+                return True
+
+            def sign_in(self):
+                return {
+                    "success": False,
+                    "already": True,
+                    "message": "",
+                    "points": "",
+                }
+
+            def list_waiting_assists(self, max_items=25, max_pages=2):
+                return script.get("ids", [])
+
+            def get_assist_brief(self, assist_id: str):
+                return script["briefs"][assist_id]
+
+            def download_file(self, href, save_path):
+                from pathlib import Path as _P
+
+                _P(save_path).write_bytes(b"%PDF-1.4 ok")
+                return {"success": True, "path": str(save_path), "message": ""}
+
+            def upload_assist_file(self, assist_id, file_path):
+                return script.get("upload", {"success": True, "message": ""})
+
+        return FakeAssistClient
+
+    @staticmethod
+    def _brief(assist_id, doi, *, point=10, own=False):
+        return {
+            "assist_id": assist_id,
+            "doi": doi,
+            "title": "T",
+            "point": point,
+            "is_own": own,
+            "waiting": True,
+            "detail_url": "u",
+            "message": "",
+        }
+
+    def test_full_assist_flow_records_state(self, tmp_path, config_dir):
+        save_cookie("k=v")
+        client_cls = self._client_cls(
+            {
+                "ids": ["Aaa", "Bbb"],
+                "briefs": {
+                    "Aaa": self._brief("Aaa", "10.1000/good"),
+                    "Bbb": self._brief("Bbb", "10.1000/mine", own=True),
+                },
+            }
+        )
+        resolver = self._Resolver({"10.1000/good": ("https://x/a.pdf", "unpaywall")})
+        args = Mock(o=str(tmp_path))
+        cw.run_ablesci_assist_workflow(
+            args, logger=Mock(), client_cls=client_cls, oa_resolver=resolver
+        )
+        state = load_state(tmp_path)
+        given = state["assists_given"]
+        assert "Aaa" in given
+        assert given["Aaa"]["status"] == "uploaded"
+        assert given["Aaa"]["provider"] == "unpaywall"
+        assert "Bbb" not in given  # 自己的单被跳过
+
+    def test_guard_skips_high_point_and_already_given(self, tmp_path, config_dir):
+        save_cookie("k=v")
+        save_state(
+            tmp_path,
+            {
+                "schema": STATE_SCHEMA,
+                "assists_given": {"Aaa": {"doi": "10.1000/good", "status": "uploaded"}},
+            },
+        )
+        client_cls = self._client_cls(
+            {
+                "ids": ["Aaa", "Trap"],
+                "briefs": {
+                    "Trap": self._brief("Trap", "10.1000/trap", point=10000),
+                    "Aaa": self._brief("Aaa", "10.1000/good"),
+                },
+            }
+        )
+        args = Mock(o=str(tmp_path))
+        cw.run_ablesci_assist_workflow(
+            args, logger=Mock(), client_cls=client_cls, oa_resolver=self._Resolver({})
+        )
+        state = load_state(tmp_path)
+        # Trap（高额）被跳过，Aaa（已应助）不重复
+        assert list(state["assists_given"]) == ["Aaa"]
+
+    def test_unresolvable_doi_skipped(self, tmp_path, config_dir):
+        save_cookie("k=v")
+        client_cls = self._client_cls(
+            {
+                "ids": ["Aaa"],
+                "briefs": {"Aaa": self._brief("Aaa", "10.1000/missing")},
+            }
+        )
+        args = Mock(o=str(tmp_path))
+        cw.run_ablesci_assist_workflow(
+            args, logger=Mock(), client_cls=client_cls, oa_resolver=self._Resolver({})
+        )
+        assert load_state(tmp_path)["assists_given"] == {}
+
+    def test_undeliverable_file_not_uploaded(self, tmp_path, config_dir):
+        save_cookie("k=v")
+        client_cls = self._client_cls(
+            {
+                "ids": ["Aaa"],
+                "briefs": {"Aaa": self._brief("Aaa", "10.1000/hit")},
+            }
+        )
+        client_cls.download_file = lambda self, href, save_path: {
+            "success": False,
+            "message": "不是 PDF",
+            "path": str(save_path),
+        }
+        resolver = self._Resolver({"10.1000/hit": ("https://x/a.pdf", "unpaywall")})
+        args = Mock(o=str(tmp_path))
+        cw.run_ablesci_assist_workflow(
+            args, logger=Mock(), client_cls=client_cls, oa_resolver=resolver
+        )
+        # 下载失败：不记录、不上传
+        assert load_state(tmp_path)["assists_given"] == {}

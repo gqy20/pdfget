@@ -111,3 +111,6 @@ ABLESCI_COLLECT_SPACING = 2.0  # 收货时相邻两次详情页轮询的间隔�
 ABLESCI_TIMEOUT = 15  # 科研通请求超时时间（秒）
 ABLESCI_LOGIN_TIMEOUT = 300  # 浏览器登录等待超时（秒）
 ABLESCI_FILE_VALID_HOURS = 24  # 平台规则：求助完结后文件保留时长（小时）
+ABLESCI_ASSIST_MAX_PER_RUN = 3  # 单次运行最多应助数量（硬闸）
+ABLESCI_ASSIST_SCAN_PAGES = 2  # 扫描大厅的页数上限
+ABLESCI_ASSIST_SPACING = 20.0  # 相邻两次应助的间隔（秒）

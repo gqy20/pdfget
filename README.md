@@ -236,6 +236,9 @@ pdfget --ablesci-submit -m pdfs/failed_dois.csv -o pdfs
 # 4. 稍后收货：下载已完成的 PDF（完结后文件仅保留 24 小时！）
 pdfget --ablesci-collect -o pdfs
 
+# 应助模式：扫描大厅，为可交付挂单上传文献赚积分（单次最多 3 单）
+pdfget --ablesci-assist -o pdfs
+
 # 登出（删除本地凭据）
 pdfget --ablesci-logout
 ```

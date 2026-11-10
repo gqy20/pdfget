@@ -5,6 +5,7 @@ import argparse
 
 from .cli_workflows import (
     get_primary_identifier_display,
+    run_ablesci_assist_workflow,
     run_ablesci_collect_workflow,
     run_ablesci_login_workflow,
     run_ablesci_logout_workflow,
@@ -115,6 +116,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="删除已保存的科研通凭据",
     )
     group.add_argument(
+        "--ablesci-assist",
+        action="store_true",
+        help=(
+            "科研通应助：扫描大厅，为可交付挂单上传文献赚取积分"
+            "（守门：单次最多 3 单、间隔 20 秒、只传验证过的 PDF、跳过高额/自己的单）"
+        ),
+    )
+    group.add_argument(
         "--ablesci-collect",
         action="store_true",
         help=(
@@ -218,12 +227,34 @@ def main() -> None:
     logger = get_main_logger()
 
     # 科研通独立模式：不构造 PaperFetcher，成功后提前返回
-    if args.ablesci_login or args.ablesci_logout or args.ablesci_collect:
+    if (
+        args.ablesci_login
+        or args.ablesci_logout
+        or args.ablesci_collect
+        or args.ablesci_assist
+    ):
         try:
             if args.ablesci_login:
                 run_ablesci_login_workflow(args, logger=logger)
             elif args.ablesci_logout:
                 run_ablesci_logout_workflow(args, logger=logger)
+            elif args.ablesci_assist:
+                import requests as _requests
+
+                from .config import OA_CONTACT_EMAIL, OA_RESOLVER_ENABLED
+                from .oa_resolver import OAResolver
+
+                oa_resolver = (
+                    OAResolver(
+                        _requests.Session(),
+                        email=OA_CONTACT_EMAIL or args.e or NCBI_EMAIL,
+                    )
+                    if OA_RESOLVER_ENABLED
+                    else None
+                )
+                run_ablesci_assist_workflow(
+                    args, logger=logger, oa_resolver=oa_resolver
+                )
             else:
                 run_ablesci_collect_workflow(args, logger=logger)
         except KeyboardInterrupt:

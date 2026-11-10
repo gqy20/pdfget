@@ -24,6 +24,9 @@ from .ablesci import (
 from .ablesci_browser import AbleSciLoginError, browser_login
 from .bib_input import parse_bibliography_file
 from .config import (
+    ABLESCI_ASSIST_MAX_PER_RUN,
+    ABLESCI_ASSIST_SCAN_PAGES,
+    ABLESCI_ASSIST_SPACING,
     ABLESCI_BASE_URL,
     ABLESCI_COLLECT_SPACING,
     ABLESCI_LOGIN_TIMEOUT,
@@ -1009,4 +1012,100 @@ def run_ablesci_collect_workflow(
 
     logger.info(
         f"\n科研通收货完成: 成功 {collected}，等待中 {waiting}，失败/过期 {failed}"
+    )
+
+
+def run_ablesci_assist_workflow(
+    args: AbleSciCollectWorkflowArgs,
+    *,
+    logger: Logger,
+    client_cls: type[AbleSciClient] = AbleSciClient,
+    oa_resolver: Any = None,
+) -> None:
+    """扫描求助大厅，为可交付的挂单上传应助文件（有守门纪律）。"""
+    logger.info("\n科研通应助模式（帮他人找文献）")
+    client = _ablesci_client_or_none(logger, client_cls)
+    if client is None:
+        return
+    if oa_resolver is None:
+        logger.error("OA 解析器不可用（PDFGET_OA_RESOLVER=0 时无法应助）")
+        return
+
+    state = load_state(args.o)
+    given = state["assists_given"]
+    briefs = client.list_waiting_assists(
+        max_items=ABLESCI_ASSIST_MAX_PER_RUN * 6, max_pages=ABLESCI_ASSIST_SCAN_PAGES
+    )
+    logger.info(f"大厅扫描完成，取到 {len(briefs)} 个挂单")
+
+    candidates: list[dict] = []
+    for assist_id in briefs:
+        brief = client.get_assist_brief(assist_id)
+        message = str(brief.get("message") or "")
+        if "登录已过期" in message:
+            logger.error(message)
+            return
+        if not brief.get("doi") or brief.get("is_own") or not brief.get("waiting"):
+            continue
+        if int(brief.get("point") or 0) >= 1000:
+            logger.info(
+                f"  跳过高额悬赏单 {assist_id}（{brief['point']} 分，疑似公告/陷阱）"
+            )
+            continue
+        if assist_id in given:
+            continue
+        candidates.append(brief)
+
+    logger.info(
+        f"守门过滤后候选 {len(candidates)} 单（上限 {ABLESCI_ASSIST_MAX_PER_RUN}）"
+    )
+    assisted = failed = 0
+    tmp_dir = Path(args.o) / "ablesci_assist_tmp"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    for index, brief in enumerate(candidates[:ABLESCI_ASSIST_MAX_PER_RUN], 1):
+        doi = str(brief["doi"])
+        logger.info(
+            f"[{index}/{min(len(candidates), ABLESCI_ASSIST_MAX_PER_RUN)}] "
+            f"尝试应助 {doi}（{brief['point']} 分）"
+        )
+        hits = oa_resolver.resolve_oa_pdfs([doi])
+        if not hits:
+            logger.info("  解析链未命中，跳过")
+            continue
+        pdf_url, provider = hits[doi]
+        tmp_path = tmp_dir / f"{assist_id}.pdf"
+        download = client.download_file(pdf_url, tmp_path)
+        if not download.get("success"):
+            logger.info(
+                f"  文件不可交付（{provider}），放弃该单: {download.get('message', '')}"
+            )
+            tmp_path.unlink(missing_ok=True)
+            failed += 1
+            continue
+
+        upload = client.upload_assist_file(str(brief["assist_id"]), tmp_path)
+        tmp_path.unlink(missing_ok=True)
+        if upload.get("success"):
+            assisted += 1
+            given[str(brief["assist_id"])] = {
+                "doi": doi,
+                "title": brief.get("title", ""),
+                "point": brief.get("point", 0),
+                "provider": provider,
+                "status": "uploaded",
+                "assisted_at": _now_iso(),
+            }
+            save_state(args.o, state)
+            logger.info(
+                f"  应助文件已上传（+{brief['point']} 分待确认）: {brief['detail_url']}"
+            )
+        else:
+            failed += 1
+            logger.error(f"  上传失败: {upload.get('message', '')}")
+        if index < len(candidates[:ABLESCI_ASSIST_MAX_PER_RUN]):
+            time.sleep(ABLESCI_ASSIST_SPACING)
+
+    logger.info(
+        f"\n科研通应助完成: 成功 {assisted}，失败/未命中 {failed}，"
+        f"候选外跳过 {len(candidates) - min(len(candidates), ABLESCI_ASSIST_MAX_PER_RUN)}"
     )

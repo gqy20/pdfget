@@ -131,12 +131,15 @@ def load_state(output_dir: str | Path) -> dict[str, Any]:
         "schema": STATE_SCHEMA,
         "updated_at": payload.get("updated_at") or "",
         "assists": dict(payload.get("assists") or {}),
+        "assists_given": dict(payload.get("assists_given") or {}),
     }
 
 
 def save_state(output_dir: str | Path, state: dict[str, Any]) -> Path:
     """写出求助状态文件；只包含 DOI/求助单号/状态，无任何凭据。"""
     state["schema"] = STATE_SCHEMA
+    state.setdefault("assists", {})
+    state.setdefault("assists_given", {})
     state["updated_at"] = datetime.now().isoformat(timespec="seconds")
     path = _state_path(output_dir)
     path.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -559,6 +562,137 @@ class AbleSciClient:
             return result
         result["success"] = True
         return result
+
+    # -- 应助（帮他人找文献） --------------------------------------------------
+
+    def list_waiting_assists(
+        self, max_items: int = 25, max_pages: int = 2
+    ) -> list[str]:
+        """扫描求助大厅（待应助），返回挂单详情 id 列表（去重保序）。"""
+        ids: list[str] = []
+        for page in range(1, max_pages + 1):
+            try:
+                response = self.session.get(
+                    f"{ABLESCI_BASE_URL}/assist/index",
+                    params={"status": "waiting", "page": page},
+                    timeout=ABLESCI_TIMEOUT,
+                )
+            except requests.RequestException as exc:
+                self.logger.debug(f"大厅第 {page} 页请求失败: {exc}")
+                break
+            if response.status_code != 200:
+                break
+            for match in re.finditer(r"/assist/detail\?id=([\w-]+)", response.text):
+                assist_id = match.group(1)
+                if assist_id not in ids:
+                    ids.append(assist_id)
+            if len(ids) >= max_items:
+                break
+        return ids[:max_items]
+
+    def get_assist_brief(self, assist_id: str) -> dict[str, Any]:
+        """解析挂单详情页关键字段（应助前守门判断用）。"""
+        detail_url = f"{ABLESCI_BASE_URL}/assist/detail?id={assist_id}"
+        brief: dict[str, Any] = {
+            "assist_id": assist_id,
+            "detail_url": detail_url,
+            "doi": "",
+            "title": "",
+            "point": 0,
+            "is_own": False,
+            "waiting": False,
+            "message": "",
+        }
+        try:
+            response = self.session.get(detail_url, timeout=ABLESCI_TIMEOUT)
+        except requests.RequestException as exc:
+            brief["message"] = f"网络错误: {exc}"
+            return brief
+        if response.status_code != 200:
+            brief["message"] = f"详情页请求失败: HTTP {response.status_code}"
+            return brief
+
+        html = response.text
+        text = re.sub(r"<[^>]+>", " ", html)
+        if _LOGIN_MARK in str(response.url) or "请先登录" in text:
+            brief["message"] = "登录已过期，请重新运行 pdfget --ablesci-login"
+            return brief
+
+        doi_match = _PAGE_DOI_PATTERN.search(html)
+        if doi_match:
+            brief["doi"] = doi_match.group(1).rstrip(".,;)")
+        title_match = re.search(r"标题\s*(.*?)\s*网址", text)
+        if title_match:
+            brief["title"] = " ".join(title_match.group(1).split())
+        point_match = re.search(r"悬赏\s*(\d+)\s*积分", text)
+        if point_match:
+            brief["point"] = int(point_match.group(1))
+        # 自己发的单：页面出现应助文件的采纳/驳回控件
+        brief["is_own"] = "采纳文件" in text and "驳回文件" in text
+        brief["waiting"] = "求助中" in text
+        return brief
+
+    def upload_assist_file(
+        self, assist_id: str, file_path: str | Path
+    ) -> dict[str, Any]:
+        """向挂单上传应助文件（multipart，2026-11 现场校准协议）。"""
+        result: dict[str, Any] = {"success": False, "message": ""}
+        path = Path(file_path)
+        if not path.exists() or path.stat().st_size == 0:
+            result["message"] = "文件不存在或为空"
+            return result
+        csrf = self._ensure_csrf()
+        if not csrf:
+            result["message"] = "无法获取表单令牌"
+            return result
+
+        try:
+            with open(path, "rb") as fp:
+                response = self.session.post(
+                    f"{ABLESCI_BASE_URL}/assist/upload",
+                    data={
+                        "_csrf": csrf,
+                        "assist_id": assist_id,
+                        "filename": path.name,
+                        "file_md5": self._file_md5(path),
+                        "filesize": str(path.stat().st_size),
+                    },
+                    files={"file": (path.name, fp, "application/pdf")},
+                    timeout=ABLESCI_TIMEOUT * 4,
+                )
+        except requests.RequestException as exc:
+            result["message"] = f"上传失败: {exc}"
+            return result
+
+        try:
+            payload = response.json()
+        except ValueError:
+            if response.status_code == 200:
+                result["success"] = True
+                return result
+            result["message"] = f"上传请求失败: HTTP {response.status_code}"
+            return result
+        if isinstance(payload, dict) and payload.get("code") == 0:
+            result["success"] = True
+            result["message"] = str(payload.get("msg") or payload.get("message") or "")
+            return result
+        result["message"] = str(
+            (payload or {}).get("msg")
+            if isinstance(payload, dict)
+            else f"HTTP {response.status_code}"
+        )
+        return result
+
+    @staticmethod
+    def _file_md5(path: Path) -> str:
+        """分块计算文件 MD5（对齐站方 spark-md5 行为）。"""
+        import hashlib
+
+        digest = hashlib.md5()
+        with open(path, "rb") as fp:
+            for chunk in iter(lambda: fp.read(1024 * 1024), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
 
     # -- 内部 ----------------------------------------------------------------
 
