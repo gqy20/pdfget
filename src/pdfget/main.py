@@ -281,7 +281,22 @@ def main() -> None:
 
     try:
         if args.m and args.ablesci_submit:
-            run_ablesci_submit_workflow(args, logger=logger)
+            import requests as _requests
+
+            from .config import OA_CONTACT_EMAIL, OA_RESOLVER_ENABLED
+            from .oa_resolver import OAResolver
+
+            submit_oa_resolver = (
+                OAResolver(
+                    _requests.Session(),
+                    email=OA_CONTACT_EMAIL or email or NCBI_EMAIL,
+                )
+                if OA_RESOLVER_ENABLED
+                else None
+            )
+            run_ablesci_submit_workflow(
+                args, logger=logger, oa_resolver=submit_oa_resolver
+            )
             return
         elif args.s:
             run_search_workflow(

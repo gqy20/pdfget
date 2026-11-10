@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import re
 import time
 import webbrowser
 from collections.abc import Mapping, Sequence
@@ -837,6 +838,7 @@ def run_ablesci_submit_workflow(
     *,
     logger: Logger,
     client_cls: type[AbleSciClient] = AbleSciClient,
+    oa_resolver: Any = None,
 ) -> None:
     """把输入中的 DOI 逐条发布为科研通求助（低频串行，单次有上限）。"""
     logger.info("\n科研通文献求助提交")
@@ -873,6 +875,40 @@ def run_ablesci_submit_workflow(
     tracked = [doi for doi in dois if _already_tracked(doi)]
     have_pdf = [doi for doi in dois if doi not in tracked and _already_have_pdf(doi)]
     todo = [doi for doi in dois if doi not in tracked and doi not in have_pdf]
+
+    # 修复①：OA 快检——能解析到 OA 副本的不发求助（省积分）
+    if oa_resolver is not None and todo:
+        still_todo: list[str] = []
+        for doi in todo:
+            hits = oa_resolver.resolve_oa_pdfs([doi])
+            if not hits:
+                still_todo.append(doi)
+                continue
+            pdf_url, provider = hits[doi]
+            tmp_dir = Path(args.o) / "ablesci_assist_tmp"
+            tmp_dir.mkdir(parents=True, exist_ok=True)
+            tmp_path = tmp_dir / f"oacheck_{doi.replace('/', '_')}.pdf"
+            download = client.download_file(pdf_url, tmp_path)
+            if not download.get("success") and BROWSER_DOWNLOAD_ENABLED:
+                with contextlib.suppress(Exception):
+                    from .browser_fetch import BrowserFetcher
+
+                    browser_result = BrowserFetcher().fetch(doi, tmp_path)
+                    if browser_result.get("success"):
+                        download = {"success": True, "message": ""}
+            if download.get("success"):
+                target = store.path_for({"pmcid": "", "doi": doi})
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with contextlib.suppress(OSError):
+                    target.write_bytes(tmp_path.read_bytes())
+                logger.info(
+                    f"  OA 快检命中：{doi} 可从 {provider} 获取，"
+                    f"已下载到 {target.name}，不发求助（省 10 分）"
+                )
+            else:
+                still_todo.append(doi)
+            tmp_path.unlink(missing_ok=True)
+        todo = still_todo
     if tracked:
         logger.info(f"跳过 {len(tracked)} 个已在跟踪中的求助")
     if have_pdf:
@@ -939,7 +975,27 @@ def _collect_ablesci_file(
     store: LocalPDFStore,
     logger: Logger,
 ) -> bool:
-    """必要时先采纳文件（DOI 校验通过才采纳），再下载到本地存档。"""
+    """先下载并校验文件，确认有效后才采纳（避免为坏文件付悬赏）。"""
+    download_url = str(status.get("download_url") or "")
+    if not download_url:
+        logger.error(f"  未找到下载链接，请人工查看: {status.get('detail_url')}")
+        return False
+
+    # 修复⑥：如果页面上有多个应助文件候选，提示
+    all_downloads = re.findall(
+        r'href="(/assist/download[^"]*)"', str(status.get("_raw_html") or "")
+    )
+    if len(all_downloads) > 1:
+        logger.info(f"  注意：该求助有 {len(all_downloads)} 个应助文件，取第一个")
+
+    path = store.path_for({"pmcid": "", "doi": doi})
+    result = client.download_file(download_url, path)
+    if not result.get("success"):
+        logger.error(f"  下载失败: {result.get('message', '')}")
+        path.unlink(missing_ok=True)
+        return False
+
+    # 文件已校验为 PDF（download_file 内含魔数检查），此时才采纳
     if status.get("awaiting_confirm") and status.get("assist_file_id"):
         page_doi = str(status.get("doi") or "")
         if page_doi and _normalize_ablesci_doi(page_doi) != _normalize_ablesci_doi(doi):
@@ -951,24 +1007,16 @@ def _collect_ablesci_file(
         accepted = client.accept_file(str(status["assist_file_id"]))
         if not accepted.get("success"):
             logger.warning(
-                f"  自动采纳未成功: {accepted.get('message', '')}（可到详情页手动采纳）"
+                f"  文件已下载但自动采纳未成功: {accepted.get('message', '')}"
+                f"（可到详情页手动采纳）"
             )
 
-    download_url = str(status.get("download_url") or "")
-    if not download_url:
-        logger.error(f"  未找到下载链接，请人工查看: {status.get('detail_url')}")
-        return False
-    path = store.path_for({"pmcid": "", "doi": doi})
-    result = client.download_file(download_url, path)
-    if result.get("success"):
-        meta["status"] = "collected"
-        meta["file_path"] = str(path)
-        meta["collected_at"] = _now_iso()
-        meta.setdefault("completed_at", _now_iso())
-        logger.info(f"  文件已保存: {path}")
-        return True
-    logger.error(f"  下载失败: {result.get('message', '')}")
-    return False
+    meta["status"] = "collected"
+    meta["file_path"] = str(path)
+    meta["collected_at"] = _now_iso()
+    meta.setdefault("completed_at", _now_iso())
+    logger.info(f"  文件已保存: {path}")
+    return True
 
 
 def run_ablesci_collect_workflow(
@@ -992,6 +1040,16 @@ def run_ablesci_collect_workflow(
         doi: meta for doi, meta in assists.items() if entry_is_active(meta)
     }
     for assist_id in client.list_my_pending_confirmations():
+        if any(str(meta.get("assist_id")) == assist_id for meta in tracked.values()):
+            continue
+        tracked[f"assist:{assist_id}"] = {
+            "assist_id": assist_id,
+            "status": "submitted",
+            "point": 0,
+            "title": "",
+        }
+    # 修复④：也纳入"求助中"的单——本地 assist_id 为空的记录由此治愈
+    for assist_id in client.list_my_waiting_requests():
         if any(str(meta.get("assist_id")) == assist_id for meta in tracked.values()):
             continue
         tracked[f"assist:{assist_id}"] = {
@@ -1065,9 +1123,48 @@ def run_ablesci_collect_workflow(
         if index < len(pending):
             time.sleep(ABLESCI_COLLECT_SPACING)
 
+    # 修复⑤：对账应助收益（uploaded → credited）
+    _reconcile_given_assists(client, state, args.o, logger)
+
     logger.info(
         f"\n科研通收货完成: 成功 {collected}，等待中 {waiting}，失败/过期 {failed}"
     )
+
+
+def _reconcile_given_assists(
+    client: AbleSciClient, state: dict, output_dir: str, logger: Logger
+) -> None:
+    """对照平台「我的应助」列表，更新本地 assists_given 的状态与收益。"""
+    given = state.get("assists_given") or {}
+    if not given:
+        return
+    platform = client.list_my_given_assists()
+    if not platform:
+        return
+    credited_count = 0
+    credited_points = 0
+    pending_count = 0
+    for assist_id, info in given.items():
+        if info.get("status") != "uploaded":
+            continue
+        platform_info = platform.get(assist_id)
+        if not platform_info:
+            continue
+        platform_status = platform_info.get("status")
+        if platform_status == "credited":
+            info["status"] = "credited"
+            credited_count += 1
+            credited_points += int(info.get("point") or 0)
+        elif platform_status == "rejected":
+            info["status"] = "rejected"
+        elif platform_status == "pending":
+            pending_count += 1
+    save_state(output_dir, state)
+    if credited_count or pending_count:
+        logger.info(
+            f"  应助对账: 已采纳 {credited_count} 篇（+{credited_points} 分），"
+            f"待审核 {pending_count} 篇"
+        )
 
 
 def _try_assist_from_local(
@@ -1254,6 +1351,23 @@ def run_ablesci_assist_workflow(
                 "provider": provider,
                 "status": "no_source",
                 "reason": "download_failed",
+                "assisted_at": _now_iso(),
+            }
+            save_state(args.o, state)
+            failed += 1
+            continue
+
+        # 竞态预检：解析+下载可能耗时 30-60 秒，期间可能已被他人抢先应助
+        recheck = client.get_assist_brief(str(brief["assist_id"]))
+        if recheck.get("already_assisted") or not recheck.get("waiting"):
+            logger.info("  竞态：该单已被他人应助或已关闭，放弃上传")
+            tmp_path.unlink(missing_ok=True)
+            given[str(brief["assist_id"])] = {
+                "doi": doi,
+                "title": brief.get("title", ""),
+                "point": brief.get("point", 0),
+                "provider": provider,
+                "status": "lost_race",
                 "assisted_at": _now_iso(),
             }
             save_state(args.o, state)

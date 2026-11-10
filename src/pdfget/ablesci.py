@@ -585,6 +585,67 @@ class AbleSciClient:
                 ids.append(match.group(1))
         return ids
 
+    def _list_my_assist_ids(self, status: str) -> list[str]:
+        """读取「我的求助」指定标签页的单号列表。"""
+        try:
+            response = self.session.get(
+                f"{ABLESCI_BASE_URL}/my/assist-my",
+                params={"status": status},
+                timeout=ABLESCI_TIMEOUT,
+            )
+        except requests.RequestException as exc:
+            self.logger.debug(f"读取我的求助({status})失败: {exc}")
+            return []
+        if response.status_code != 200:
+            return []
+        ids = []
+        for row in re.findall(r"<tr[^>]*list-item[\s\S]*?</tr>", response.text):
+            match = re.search(r"/assist/detail\?id=([\w-]+)", row)
+            if match and match.group(1) not in ids:
+                ids.append(match.group(1))
+        return ids
+
+    def list_my_waiting_requests(self) -> list[str]:
+        """列出「我的求助」中求助中（尚无人应助）的单号。"""
+        return self._list_my_assist_ids("waiting")
+
+    def list_my_given_assists(self) -> dict[str, dict[str, Any]]:
+        """读取「我的应助」列表：单号 → 状态信息（用于积分对账）。
+
+        页面为卡片式布局，状态标签为 assistfile-badge。
+        积分不在此页面显示，由调用方从本地状态补齐。
+        """
+        try:
+            response = self.session.get(
+                f"{ABLESCI_BASE_URL}/my/assist-give", timeout=ABLESCI_TIMEOUT
+            )
+        except requests.RequestException as exc:
+            self.logger.debug(f"读取我的应助列表失败: {exc}")
+            return {}
+        if response.status_code != 200:
+            return {}
+        html = response.text
+        result: dict[str, dict[str, Any]] = {}
+        for match in re.finditer(r"assistfile-badge[^>\"]*\">([^<]+)", html):
+            status_text = match.group(1).strip()
+            # 向前搜最近 2000 字符内的 detail 链接（卡片标题所在）
+            before = html[max(0, match.start() - 2000) : match.start()]
+            ids = re.findall(r"/assist/detail\?id=([\w-]+)", before)
+            assist_id = ids[-1] if ids else ""
+            if not assist_id:
+                continue
+            status = "unknown"
+            if "已采纳" in status_text:
+                status = "credited"
+            elif "待审核" in status_text or "待确认" in status_text:
+                status = "pending"
+            elif "求助中" in status_text:
+                status = "waiting"
+            elif "驳回" in status_text or "退回" in status_text:
+                status = "rejected"
+            result[assist_id] = {"status": status, "raw": status_text}
+        return result
+
     def list_waiting_assists(
         self, max_items: int = 25, max_pages: int = 2
     ) -> list[str]:

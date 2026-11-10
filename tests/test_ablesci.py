@@ -876,6 +876,12 @@ class TestCollectWorkflow:
             def list_my_pending_confirmations(self):
                 return []
 
+            def list_my_waiting_requests(self):
+                return []
+
+            def list_my_given_assists(self):
+                return {}
+
             def get_assist_status(self, assist_id: str):
                 return {
                     "state": "completed",
@@ -925,6 +931,12 @@ class TestCollectWorkflow:
             def list_my_pending_confirmations(self):
                 return []
 
+            def list_my_waiting_requests(self):
+                return []
+
+            def list_my_given_assists(self):
+                return {}
+
             def get_assist_status(self, assist_id: str):
                 return {
                     "state": "expired",
@@ -963,6 +975,12 @@ class TestCollectWorkflow:
 
             def list_my_pending_confirmations(self):
                 return []
+
+            def list_my_waiting_requests(self):
+                return []
+
+            def list_my_given_assists(self):
+                return {}
 
             def get_assist_status(self, assist_id: str):
                 return {
@@ -1334,6 +1352,12 @@ class TestPendingConfirmationDiscovery:
 
             def list_my_pending_confirmations(self):
                 return ["P1"]
+
+            def list_my_waiting_requests(self):
+                return []
+
+            def list_my_given_assists(self):
+                return {}
 
             def get_assist_status(self, assist_id: str):
                 return {
