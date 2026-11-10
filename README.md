@@ -242,6 +242,9 @@ pdfget -m dois.csv -c doi -d
 - 取件流程：同主机 `/doi/pdf/` 优先（Cloudflare 的 cf_clearance 按主机下发）→
   浏览器真实网络栈导航 → CDP 拦截响应体；`context.request` 只作无风控时的快路径
 - 需让流量走机构出口（关闭代理 TUN / 或加 DIRECT 规则），系统代理会被自动绕过
+- 遇到需要点击的人机验证（Cloudflare Turnstile）：窗口会弹到前台并提示你点一下，
+  通过后自动继续；验证结果保存在持久 profile（`~/.config/pdfget/browser_profile`），
+  同一出版社后续一般无需重复点击（超时可用 `PDFGET_BROWSER_VERIFY_TIMEOUT` 调整）
 - 仅用于**个人**科研取用；机构订阅 PDF 不可再分发给他人（因此不能用于科研通应助）
 - 仅在 OA 解析（Unpaywall/OpenAlex/S2/预印本）全部失败后作为末位兜底
 - `--source-priority ... ,browser` 可显式控制它在优先级中的位置

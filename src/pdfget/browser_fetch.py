@@ -25,6 +25,8 @@ from .config import (
     BROWSER_CHALLENGE_WAIT,
     BROWSER_DOWNLOAD_CDP,
     BROWSER_DOWNLOAD_TIMEOUT,
+    BROWSER_PROFILE_DIR,
+    BROWSER_USER_VERIFY_TIMEOUT,
 )
 from .logger import get_logger
 
@@ -246,7 +248,7 @@ class BrowserFetcher:
                 last_error: Exception | None = None
                 for channel in _CHANNELS:
                     try:
-                        browser, context = _launch(playwright, channel)
+                        context = _launch(playwright, channel)
                         break
                     except Exception as exc:  # noqa: BLE001 - 渠道逐个降级
                         last_error = exc
@@ -341,18 +343,62 @@ class BrowserFetcher:
             return "/doi/abs/" in url or ("/article/" in url and "/pdf" not in url)
         return False
 
+    @staticmethod
+    def _has_human_verification(page: Any) -> bool:
+        """页面是否呈现需要人工点击的人机验证（Cloudflare Turnstile）。"""
+        selectors = (
+            "iframe[src*='challenges.cloudflare.com']",
+            "#challenge-stage",
+            "#challenge-form",
+            "div.cf-turnstile",
+        )
+        for selector in selectors:
+            with contextlib.suppress(Exception):
+                if page.query_selector(selector):
+                    return True
+        return False
+
+    def _warn_user_verification(self, page: Any) -> None:
+        """把窗口弹到前台并提示用户手动点击验证（只提示一次）。"""
+        with contextlib.suppress(Exception):
+            page.bring_to_front()
+        self.logger.warning(
+            "检测到人机验证：请在浏览器窗口中点击验证框（"
+            f"{BROWSER_USER_VERIFY_TIMEOUT} 秒内），通过后会自动继续"
+        )
+
     def _wait_for_challenge(self, page: Any, wait_seconds: int | None = None) -> bool:
-        """等待挑战页消失；超时返回 False（仍继续尝试取链接）。"""
-        deadline = time.time() + (wait_seconds or BROWSER_CHALLENGE_WAIT)
-        while time.time() < deadline:
+        """等待挑战页消失。
+
+        先自动等待（Cloudflare 的 JS 挑战通常 10-25 秒自行通过）；若超时后
+        页面仍是挑战且存在 Turnstile 验证框，则提示用户手动点击，并延长等待。
+        """
+        auto_deadline = time.time() + (
+            wait_seconds if wait_seconds is not None else BROWSER_CHALLENGE_WAIT
+        )
+        human_deadline: float | None = None
+        warned = False
+
+        while True:
             try:
                 title = page.title()
             except Exception:  # noqa: BLE001 - 页面导航中读取可能失败
                 title = ""
             if not self._challenge_title(title):
                 return True
+
+            now = time.time()
+            if human_deadline is not None:
+                if now >= human_deadline:
+                    return False
+            elif now >= auto_deadline:
+                if not self._has_human_verification(page):
+                    return False
+                human_deadline = now + BROWSER_USER_VERIFY_TIMEOUT
+                if not warned:
+                    self._warn_user_verification(page)
+                    warned = True
             page.wait_for_timeout(2000)
-        return False
 
     def _candidate_pdf_urls(self, context: Any, page: Any, doi: str) -> list[str]:
         """汇总候选 PDF 直链：页面标记 → 出版社规则 → DOI 直连。"""
@@ -415,18 +461,24 @@ def _load_sync_playwright() -> Callable[[], Any] | None:
     return sync_playwright
 
 
-def _launch(playwright: Any, channel: str | None) -> tuple[Any, Any]:
-    """启动可见浏览器并创建上下文，返回 (browser, context)。"""
+def _launch(playwright: Any, channel: str | None) -> Any:
+    """以持久化 profile 启动可见浏览器，返回 context。
+
+    持久 profile 的意义：人机验证（Turnstile）通过后，cf_clearance 会
+    保存在 profile 里，同一出版社后续不必重复验证。
+    """
+    BROWSER_PROFILE_DIR.mkdir(parents=True, exist_ok=True)
     launch_args: dict[str, Any] = {
         "headless": False,
-        # 关闭自动化标记，降低被出版社风控直接拒绝的概率
         "ignore_default_args": ["--enable-automation"],
         "args": ["--disable-blink-features=AutomationControlled"],
+        "accept_downloads": True,
     }
     if channel:
         launch_args["channel"] = channel
     if BROWSER_BYPASS_PROXY:
         # 机构取件需要真实校园出口：绕过系统代理（Clash 等）直连
         launch_args["args"].append("--no-proxy-server")
-    browser = playwright.chromium.launch(**launch_args)
-    return browser, browser.new_context()
+    return playwright.chromium.launch_persistent_context(
+        str(BROWSER_PROFILE_DIR), **launch_args
+    )

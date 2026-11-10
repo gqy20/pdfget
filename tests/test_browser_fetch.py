@@ -250,4 +250,27 @@ class TestChallengeWait:
     def test_returns_false_when_challenge_persists(self):
         page = Mock()
         page.title.return_value = "Just a moment..."
+        page.query_selector.return_value = None  # 无 Turnstile 验证框
         assert BrowserFetcher()._wait_for_challenge(page, wait_seconds=2) is False
+
+    def test_waits_for_human_verification_when_turnstile_present(self, monkeypatch):
+        """有 Turnstile 时提示用户点击，并在其通过后继续"""
+        import pdfget.browser_fetch as bf
+
+        monkeypatch.setattr(bf, "BROWSER_USER_VERIFY_TIMEOUT", 2)
+        state = {"cleared": False}
+        page = Mock()
+        page.title.side_effect = lambda: (
+            "Real Title" if state["cleared"] else "Just a moment..."
+        )
+        page.query_selector.return_value = Mock()  # 存在验证框
+        # 模拟用户点击后挑战消失
+        page.bring_to_front.side_effect = lambda: state.update(cleared=True)
+        fetcher = BrowserFetcher()
+        fetcher.logger = Mock()
+
+        assert fetcher._wait_for_challenge(page, wait_seconds=0) is True
+        page.bring_to_front.assert_called_once()
+        assert any(
+            "人机验证" in str(c.args[0]) for c in fetcher.logger.warning.call_args_list
+        )

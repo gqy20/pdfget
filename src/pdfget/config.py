@@ -112,6 +112,15 @@ BROWSER_DOWNLOAD_TIMEOUT = 45  # 单篇浏览器取件超时（秒）
 BROWSER_CHALLENGE_WAIT = 30  # Cloudflare/人机校验最长等待（秒）
 # 机构取件时绕过系统代理（直连校园网/IP）：默认开启，设 0 关闭
 BROWSER_BYPASS_PROXY = os.environ.get("PDFGET_BROWSER_NO_PROXY", "1") != "0"
+# 需要人工点击人机验证（Cloudflare Turnstile）时的等待上限（秒）
+BROWSER_USER_VERIFY_TIMEOUT = int(
+    os.environ.get("PDFGET_BROWSER_VERIFY_TIMEOUT", "120")
+)
+# 持久化浏览器 profile：点过一次验证后，clearance 对同一站点长期有效
+BROWSER_PROFILE_DIR = Path(
+    os.environ.get("PDFGET_BROWSER_PROFILE", "")
+    or (get_config_dir() / "browser_profile")
+)
 # 连接你正在运行的 Chrome（CDP）：设置形如 http://127.0.0.1:9222，
 # 适用于出版社 Cloudflare 拦截自动化浏览器的场景（用真实浏览器会话）
 BROWSER_DOWNLOAD_CDP = os.environ.get("PDFGET_BROWSER_CDP", "")
