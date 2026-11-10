@@ -985,11 +985,26 @@ def run_ablesci_collect_workflow(
 
     state = load_state(args.o)
     assists = state["assists"]
-    pending = {doi: meta for doi, meta in assists.items() if entry_is_active(meta)}
-    if not pending:
+
+    # 收集范围 = 本地跟踪中的单 ∪ 平台侧「待确认」的单
+    # （后者用于在网页上手动发布的求助，本地没有记录）
+    tracked: dict[str, dict] = {
+        doi: meta for doi, meta in assists.items() if entry_is_active(meta)
+    }
+    for assist_id in client.list_my_pending_confirmations():
+        if any(str(meta.get("assist_id")) == assist_id for meta in tracked.values()):
+            continue
+        tracked[f"assist:{assist_id}"] = {
+            "assist_id": assist_id,
+            "status": "submitted",
+            "point": 0,
+            "title": "",
+        }
+    if not tracked:
         logger.info("没有待收取的求助（可先用 --ablesci-submit 提交）")
         return
 
+    pending = tracked
     store = LocalPDFStore(args.o)
     collected = failed = waiting = 0
     for index, (doi, meta) in enumerate(pending.items(), 1):
@@ -1000,6 +1015,10 @@ def run_ablesci_collect_workflow(
             continue
         logger.info(f"[{index}/{len(pending)}] 检查求助: {doi}")
         status = client.get_assist_status(assist_id)
+        # 平台侧发现的单：以详情页 DOI 为准，便于写入状态与文件命名
+        if doi.startswith("assist:") and status.get("doi"):
+            doi = str(status["doi"])
+            meta["doi"] = doi
         message = str(status.get("message") or "")
         if "登录已过期" in message:
             logger.error(message)
@@ -1014,6 +1033,21 @@ def run_ablesci_collect_workflow(
                 collected += 1
             else:
                 failed += 1
+        elif status.get("awaiting_confirm") and status.get("assist_file_id"):
+            # 待确认：先采纳（支付悬赏），再重新查询以拿到下载链接
+            accepted = client.accept_file(str(status["assist_file_id"]))
+            if accepted.get("success"):
+                logger.info("  已采纳应助文件，重新检查下载链接")
+                status = client.get_assist_status(assist_id)
+                if status.get("file_ready") and _collect_ablesci_file(
+                    client, doi, status, meta, store, logger
+                ):
+                    collected += 1
+                else:
+                    failed += 1
+            else:
+                logger.error(f"  采纳失败: {accepted.get('message', '')}")
+                failed += 1
         elif status.get("state") == "completed":
             meta["status"] = "completed"
             meta.setdefault("completed_at", _now_iso())
@@ -1022,6 +1056,11 @@ def run_ablesci_collect_workflow(
         else:
             logger.info(f"  状态: {status.get('state', 'pending')}，继续等待")
             waiting += 1
+        # 平台侧发现的单：解析出 DOI 后写入状态，便于下次直接跟踪
+        if not doi.startswith("assist:"):
+            meta["assist_id"] = assist_id
+            meta["doi"] = doi
+            state["assists"][doi] = meta
         save_state(args.o, state)
         if index < len(pending):
             time.sleep(ABLESCI_COLLECT_SPACING)
@@ -1076,7 +1115,6 @@ def _try_assist_from_local(
         return True
     logger.error(f"  本地文件上传失败: {upload.get('message', '')}")
     return False
-
 
 
 def _zot_index_or_none() -> object | None:

@@ -565,6 +565,26 @@ class AbleSciClient:
 
     # -- 应助（帮他人找文献） --------------------------------------------------
 
+    def list_my_pending_confirmations(self) -> list[str]:
+        """列出「我的求助」中待确认（应助者已交件）的单号。"""
+        try:
+            response = self.session.get(
+                f"{ABLESCI_BASE_URL}/my/assist-my",
+                params={"status": "uploaded"},
+                timeout=ABLESCI_TIMEOUT,
+            )
+        except requests.RequestException as exc:
+            self.logger.debug(f"读取待确认列表失败: {exc}")
+            return []
+        if response.status_code != 200:
+            return []
+        ids = []
+        for row in re.findall(r"<tr[^>]*list-item[\s\S]*?</tr>", response.text):
+            match = re.search(r"/assist/detail\?id=([\w-]+)", row)
+            if match and match.group(1) not in ids:
+                ids.append(match.group(1))
+        return ids
+
     def list_waiting_assists(
         self, max_items: int = 25, max_pages: int = 2
     ) -> list[str]:

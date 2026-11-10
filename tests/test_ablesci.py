@@ -873,6 +873,9 @@ class TestCollectWorkflow:
             def sign_in(self):
                 return {"success": False, "already": True, "message": "", "points": ""}
 
+            def list_my_pending_confirmations(self):
+                return []
+
             def get_assist_status(self, assist_id: str):
                 return {
                     "state": "completed",
@@ -919,6 +922,9 @@ class TestCollectWorkflow:
             def sign_in(self):
                 return {"success": False, "already": True, "message": "", "points": ""}
 
+            def list_my_pending_confirmations(self):
+                return []
+
             def get_assist_status(self, assist_id: str):
                 return {
                     "state": "expired",
@@ -954,6 +960,9 @@ class TestCollectWorkflow:
 
             def sign_in(self):
                 return {"success": False, "already": True, "message": "", "points": ""}
+
+            def list_my_pending_confirmations(self):
+                return []
 
             def get_assist_status(self, assist_id: str):
                 return {
@@ -1286,3 +1295,76 @@ class TestAssistWorkflow:
         entry = load_state(tmp_path)["assists_given"]["Aaa"]
         assert entry["status"] == "no_source"
         assert entry["reason"] == "download_failed"
+
+
+class TestPendingConfirmationDiscovery:
+    """平台侧「待确认」列表与采纳流程"""
+
+    def test_list_my_pending_confirmations_parses_rows(self):
+        html = (
+            "<table>"
+            '<tr class="list-item"><td class="list-time">2026-11-10</td>'
+            '<td class="list-subject"><a href="/assist/detail?id=Aaa1">t</a></td></tr>'
+            '<tr class="list-item"><td><a href="/assist/detail?id=Bbb2">t</a></td></tr>'
+            "</table>"
+        )
+        session = FakeSession([("my/assist-my", _resp(200, text=html))])
+        ids = AbleSciClient("k=v", session=session).list_my_pending_confirmations()
+        assert ids == ["Aaa1", "Bbb2"]
+
+    def test_list_pending_empty_on_error(self):
+        session = FakeSession([("my/assist-my", requests.ConnectionError("x"))])
+        assert (
+            AbleSciClient("k=v", session=session).list_my_pending_confirmations() == []
+        )
+
+    def test_collect_discovers_platform_pending_and_accepts(self, tmp_path, config_dir):
+        """本地没有记录、但平台侧待确认的求助也应被采纳并下载"""
+        save_cookie("k=v")
+
+        class FakeClient:
+            def __init__(self, cookie: str):
+                pass
+
+            def verify_session(self) -> bool:
+                return True
+
+            def sign_in(self):
+                return {"success": False, "already": True, "message": "", "points": ""}
+
+            def list_my_pending_confirmations(self):
+                return ["P1"]
+
+            def get_assist_status(self, assist_id: str):
+                return {
+                    "assist_id": assist_id,
+                    "state": "completed",
+                    "file_ready": True,
+                    "file_deleted": False,
+                    "awaiting_confirm": True,
+                    "download_url": f"/assist/download?id={assist_id}",
+                    "assist_file_id": "F1",
+                    "doi": "10.1000/discovered",
+                    "detail_url": "u",
+                    "message": "",
+                }
+
+            def accept_file(self, file_id: str):
+                assert file_id == "F1"
+                return {"success": True, "message": ""}
+
+            def download_file(self, href, save_path):
+                from pathlib import Path as _P
+
+                _P(save_path).write_bytes(b"%PDF-1.4 accepted")
+                return {"success": True, "path": str(save_path), "message": ""}
+
+        cw.run_ablesci_collect_workflow(
+            Mock(o=str(tmp_path)), logger=Mock(), client_cls=FakeClient
+        )
+
+        state = load_state(tmp_path)
+        entry = state["assists"]["10.1000/discovered"]
+        assert entry["status"] == "collected"
+        collected_files = list((tmp_path).glob("*.pdf"))
+        assert collected_files, "应下载出 PDF 文件"
