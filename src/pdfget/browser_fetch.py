@@ -12,6 +12,7 @@ playwright 是可选依赖（``pip install "pdfget[browser]"``）；未安装时
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import re
 import time
@@ -20,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import (
+    BROWSER_BYPASS_PROXY,
     BROWSER_CHALLENGE_WAIT,
     BROWSER_DOWNLOAD_CDP,
     BROWSER_DOWNLOAD_TIMEOUT,
@@ -60,6 +62,99 @@ _PUBLISHER_RULES: tuple[tuple[str, Callable[[str], str | None]], ...] = (
         lambda url: _elsevier_pdf(url),
     ),
 )
+
+
+def _same_host_pdf_url(page_url: str, doi: str) -> str | None:
+    """由落地页主机推导同主机 PDF 直链（Wiley 期刊子域场景）。
+
+    citation_pdf_url 常指向 Wiley 中央站，而 cf_clearance 只在当前主机
+    （如 physoc.onlinelibrary.wiley.com）有效；改用同主机 /doi/pdf/ 可
+    复用 clearance，避免再次触发人机校验。
+    """
+    with contextlib.suppress(Exception):
+        host = page_url.split("/")[2]
+    if not host:
+        return None
+    if "wiley.com" in host:
+        return f"https://{host}/doi/pdf/{doi}"
+    if "springer.com" in host:
+        return f"https://{host}/content/pdf/{doi}.pdf"
+    return None
+
+
+class _PdfCapture:
+    """通过 CDP Fetch 域拦截浏览器自身请求的响应体。
+
+    为什么需要它：``context.request`` 用的是 Playwright 自带的 HTTP 客户端，
+    TLS 指纹不是 Chrome，Cloudflare 照样拦；而浏览器内部导航到 PDF 时，
+    响应体可通过 CDP 的 Fetch.getResponseBody 直接拿到。
+    """
+
+    _PATTERNS = (
+        "*doi/pdf*",
+        "*doi/pdfdirect*",
+        "*doi/epdf*",
+        "*content/pdf*",
+    )
+
+    def __init__(self, context: Any, page: Any, path: Path, logger: Any):
+        self.path = path
+        self.page = page
+        self.logger = logger
+        self.captured: bytes | None = None
+        self._cdp = context.new_cdp_session(page)
+        self._cdp.send(
+            "Fetch.enable",
+            {
+                "patterns": [
+                    {"urlPattern": p, "requestStage": "Response"}
+                    for p in self._PATTERNS
+                ]
+            },
+        )
+        self._cdp.on("Fetch.requestPaused", self._on_paused)
+
+    def _on_paused(self, event: dict[str, Any]) -> None:
+        request_id = event.get("requestId")
+        try:
+            payload = self._cdp.send("Fetch.getResponseBody", {"requestId": request_id})
+            body = payload.get("body") or ""
+            data = (
+                base64.b64decode(body)
+                if payload.get("base64Encoded")
+                else body.encode("latin-1")
+            )
+            if data[:4] == b"%PDF":
+                self.captured = data
+        except Exception:  # noqa: BLE001 - 挑战页/流式响应可能无 body
+            pass
+        finally:
+            with contextlib.suppress(Exception):
+                self._cdp.send("Fetch.continueRequest", {"requestId": request_id})
+
+    def grab(self, url: str, wait_for_challenge: Any) -> bool:
+        """导航到 url，等待挑战通过并捕获 PDF 响应体。"""
+        with contextlib.suppress(Exception):  # PDF 导航常抛中断异常
+            self._cdp_page_goto(url)
+        wait_for_challenge(self.page)
+        deadline = time.time() + 30
+        while time.time() < deadline:
+            if self.captured is not None:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                self.path.write_bytes(self.captured)
+                return True
+            self.page.wait_for_timeout(1000)
+        return False
+
+    def _cdp_page_goto(self, url: str) -> None:
+        with contextlib.suppress(Exception):
+            self.page.goto(url, wait_until="domcontentloaded", timeout=45000)
+
+    def close(self) -> None:
+        with contextlib.suppress(Exception):
+            self._cdp.send("Fetch.disable")
+        with contextlib.suppress(Exception):
+            self._cdp.detach()
 
 
 class BrowserUnavailable(RuntimeError):
@@ -180,16 +275,19 @@ class BrowserFetcher:
                     result["message"] = "落地页未找到可下载的 PDF 链接"
                     return result
 
-                for url in candidates:
-                    if self._download_via_context(context, url, path):
-                        result.update(success=True, source_url=url)
-                        return result
-                    # 可能是该路径的独立风控挑战：导航过去过挑战后重试一次
-                    if self._navigate_and_clear_challenge(page, url) and (
-                        self._download_via_context(context, url, path)
-                    ):
-                        result.update(success=True, source_url=url)
-                        return result
+                capture = _PdfCapture(context, page, path, self.logger)
+                try:
+                    for url in candidates:
+                        # 1) 非浏览器 HTTP 客户端快路径（无风控时最快）
+                        if self._download_via_context(context, url, path):
+                            result.update(success=True, source_url=url)
+                            return result
+                        # 2) 浏览器真实网络栈 + CDP 拦截响应体
+                        if capture.grab(url, self._wait_for_challenge):
+                            result.update(success=True, source_url=url)
+                            return result
+                finally:
+                    capture.close()
 
                 if self._redirected_to_abstract(page):
                     result["message"] = (
@@ -269,6 +367,12 @@ class BrowserFetcher:
         current = ""
         with contextlib.suppress(Exception):
             current = page.url
+
+        # 同主机优先：cf_clearance 按主机下发，跨主机会触发新的挑战
+        same_host = _same_host_pdf_url(current, doi)
+        if same_host:
+            urls.insert(0, same_host)
+
         for host, rule in _PUBLISHER_RULES:
             if host in current:
                 derived = rule(current)
@@ -310,8 +414,16 @@ def _load_sync_playwright() -> Callable[[], Any] | None:
 
 def _launch(playwright: Any, channel: str | None) -> tuple[Any, Any]:
     """启动可见浏览器并创建上下文，返回 (browser, context)。"""
-    launch_args: dict[str, Any] = {"headless": False}
+    launch_args: dict[str, Any] = {
+        "headless": False,
+        # 关闭自动化标记，降低被出版社风控直接拒绝的概率
+        "ignore_default_args": ["--enable-automation"],
+        "args": ["--disable-blink-features=AutomationControlled"],
+    }
     if channel:
         launch_args["channel"] = channel
+    if BROWSER_BYPASS_PROXY:
+        # 机构取件需要真实校园出口：绕过系统代理（Clash 等）直连
+        launch_args["args"].append("--no-proxy-server")
     browser = playwright.chromium.launch(**launch_args)
     return browser, browser.new_context()
