@@ -601,6 +601,7 @@ class AbleSciClient:
             "point": 0,
             "is_own": False,
             "waiting": False,
+            "already_assisted": False,
             "message": "",
         }
         try:
@@ -630,6 +631,8 @@ class AbleSciClient:
         # 自己发的单：页面出现应助文件的采纳/驳回控件
         brief["is_own"] = "采纳文件" in text and "驳回文件" in text
         brief["waiting"] = "求助中" in text
+        # 已有人上传（等待求助者确认）：此时上传入口隐藏，服务端返回 404
+        brief["already_assisted"] = "已经有人上传" in text
         return brief
 
     def upload_assist_file(

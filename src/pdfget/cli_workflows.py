@@ -1063,7 +1063,12 @@ def run_ablesci_assist_workflow(
         if "登录已过期" in message:
             logger.error(message)
             return
-        if not brief.get("doi") or brief.get("is_own") or not brief.get("waiting"):
+        if (
+            not brief.get("doi")
+            or brief.get("is_own")
+            or not brief.get("waiting")
+            or brief.get("already_assisted")
+        ):
             continue
         if int(brief.get("point") or 0) >= 1000:
             logger.info(

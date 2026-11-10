@@ -1045,6 +1045,15 @@ class TestAssistClient:
         assert brief["waiting"] is True
         assert brief["is_own"] is False
 
+    def test_brief_detects_already_assisted(self):
+        html = (
+            "<html><body>求助中 已经有人上传了文献，正在等待求助者确认"
+            "<div>DOI 10.1000/taken 复制 doi</div></body></html>"
+        )
+        session = FakeSession([("assist/detail", _resp(200, text=html))])
+        brief = AbleSciClient("k=v", session=session).get_assist_brief("X")
+        assert brief["already_assisted"] is True
+
     def test_brief_detects_own_request(self):
         html = (
             "<html><body>求助中 采纳文件 驳回文件"
