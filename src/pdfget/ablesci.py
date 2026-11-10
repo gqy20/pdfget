@@ -652,7 +652,8 @@ class AbleSciClient:
         try:
             with open(path, "rb") as fp:
                 response = self.session.post(
-                    f"{ABLESCI_BASE_URL}/assist/upload",
+                    f"{ABLESCI_BASE_URL}/assist/upload-request",
+                    params={"t": int(time.time() * 1000)},
                     data={
                         "_csrf": csrf,
                         "assist_id": assist_id,

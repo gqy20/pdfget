@@ -1093,6 +1093,9 @@ class TestAssistClient:
         result = AbleSciClient("k=v", session=session).upload_assist_file("Aaa", pdf)
         assert result["success"] is True
         post = [c for c in session.calls if c[0] == "POST"][0]
+        # 端点已现场校准：/assist/upload 会 404，真实接口是 upload-request
+        assert "/assist/upload-request" in post[1]
+        assert "t" in post[2].get("params", {})
         assert post[2]["data"]["assist_id"] == "Aaa"
         assert len(post[2]["data"]["file_md5"]) == 32
         assert post[2]["data"]["filesize"] == str(pdf.stat().st_size)

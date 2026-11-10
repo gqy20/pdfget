@@ -1193,6 +1193,17 @@ def run_ablesci_assist_workflow(
         pdf_url, provider = hits[doi]
         tmp_path = tmp_dir / f"{brief['assist_id']}.pdf"
         download = client.download_file(pdf_url, tmp_path)
+        if not download.get("success") and BROWSER_DOWNLOAD_ENABLED:
+            # 出版社对普通 HTTP 客户端有风控：OA 文件改走浏览器通道取件
+            try:
+                from .browser_fetch import BrowserFetcher
+
+                browser_result = BrowserFetcher().fetch(doi, tmp_path)
+                if browser_result.get("success"):
+                    download = {"success": True, "path": str(tmp_path), "message": ""}
+                    provider = f"{provider}+browser"
+            except Exception as exc:  # noqa: BLE001 - 浏览器不可用时保持原失败
+                logger.debug(f"浏览器兜底取件失败: {exc}")
         if not download.get("success"):
             logger.info(
                 f"  文件不可交付（{provider}），放弃该单: {download.get('message', '')}"
