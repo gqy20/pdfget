@@ -14,7 +14,7 @@ from typing import Any
 import requests
 
 from .browser_fetch import BrowserFetcher, BrowserUnavailable
-from .config import BROWSER_DOWNLOAD_ENABLED
+from .config import BROWSER_DOWNLOAD_ENABLED, ZOT_INDEX_ENABLED
 from .logger import get_logger
 from .paper_schema import normalize_paper_record
 from .pmc_oa_service import PMCOAService
@@ -56,6 +56,9 @@ class PDFDownloader:
         # 浏览器通道仅在开启时作为最后兜底
         if BROWSER_DOWNLOAD_ENABLED and "browser" not in self.source_priority:
             self.source_priority.append("browser")
+        # 本地文库命中优先（不耗网络）
+        if ZOT_INDEX_ENABLED and "local" not in self.source_priority:
+            self.source_priority.insert(0, "local")
         self.store = LocalPDFStore(output_dir)
         self.pmc_oa_service = PMCOAService(str(self.store.output_dir), session)
 
@@ -77,7 +80,9 @@ class PDFDownloader:
 
         for source in self.source_priority:
             result: dict[str, Any] | None = None
-            if source in {"pmc", "europe_pmc"} and record.get("pmcid"):
+            if source == "local" and record.get("doi"):
+                result = self._via_local(record)
+            elif source in {"pmc", "europe_pmc"} and record.get("pmcid"):
                 if pmcid_tried:  # _via_pmcid 内部已按优先级串联两个 PMC 源
                     continue
                 pmcid_tried = True
@@ -89,7 +94,7 @@ class PDFDownloader:
             elif source == "browser" and record.get("doi"):
                 result = self._via_browser(record)
 
-            if result is None:
+            if result is None or result.get("not_applicable"):
                 continue
             if result["success"]:
                 if attempts:  # 保留前面来源的失败明细
@@ -204,6 +209,61 @@ class PDFDownloader:
         result["attempts"] = [self._attempt_from_result("arxiv", result, url=url)]
         return result
 
+    def _via_local(self, record: dict[str, Any]) -> dict[str, Any]:
+        """从本地 Zotero 文库直接复制 PDF（zot CLI 索引）。"""
+        doi = str(record.get("doi") or "")
+        path = self.store.path_for(record)
+        attempts: list[dict[str, Any]] = []
+        try:
+            from .zot_local import get_index
+
+            source_path = get_index().path_for(doi)
+        except Exception as exc:  # noqa: BLE001 - 索引不可用时降级为未命中
+            source_path = None
+            self.logger.debug(f"本地文库索引不可用: {exc}")
+
+        if source_path is None:
+            # 未命中不算一次失败尝试：静默交给后续来源
+            return {"success": False, "not_applicable": True, "attempts": []}
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(source_path.read_bytes())
+        except OSError as exc:
+            return self._build_result(
+                success=False,
+                stage="save_file",
+                source="local",
+                error=f"复制本地 PDF 失败: {exc}",
+                doi=doi,
+                attempts=[
+                    {
+                        "source": "local",
+                        "success": False,
+                        "stage": "save_file",
+                        "error": str(exc),
+                    }
+                ],
+            )
+        size = path.stat().st_size
+        self.logger.info(f"PDF 来自本地文库（zot）: {source_path}")
+        attempts.append(
+            {
+                "source": "local",
+                "success": True,
+                "stage": "save_file",
+                "path": str(path),
+            }
+        )
+        return self._build_result(
+            success=True,
+            stage="save_file",
+            source="local",
+            path=str(path),
+            doi=doi,
+            content_length=size,
+            attempts=attempts,
+        )
+
     def _via_browser(self, record: dict[str, Any]) -> dict[str, Any]:
         """通过真实浏览器（机构 IP/订阅会话）按 DOI 取件。"""
         doi = str(record.get("doi") or "")
@@ -251,7 +311,7 @@ class PDFDownloader:
                 content_length=path.stat().st_size if path.exists() else 0,
                 attempts=attempts,
             )
-        return self._build_result(
+        failure = self._build_result(
             success=False,
             stage="download_pdf",
             source="browser",
@@ -259,6 +319,9 @@ class PDFDownloader:
             doi=doi,
             attempts=attempts,
         )
+        if result.get("needs_verification"):
+            failure["needs_verification"] = True
+        return failure
 
     def _via_direct(self, record: dict[str, Any]) -> dict[str, Any]:
         pdf_url = record.get("pdf_url", "")

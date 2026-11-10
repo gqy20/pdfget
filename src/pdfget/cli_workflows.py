@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import time
 import webbrowser
@@ -36,6 +37,7 @@ from .config import (
     BROWSER_DOWNLOAD_ENABLED,
     DOWNLOAD_BASE_DELAY,
     TIMEOUT,
+    ZOT_INDEX_ENABLED,
 )
 from .download_plan import (
     DownloadPlan,
@@ -438,6 +440,7 @@ def load_resume_plan_or_papers(
                 resolver=fetcher,
                 oa_resolver=getattr(fetcher, "oa_resolver", None),
                 browser_fallback=BROWSER_DOWNLOAD_ENABLED,
+                local_index=_zot_index_or_none(),
             ),
             "run_summary",
         )
@@ -507,6 +510,7 @@ def run_search_workflow(
             resolver=fetcher,
             oa_resolver=getattr(fetcher, "oa_resolver", None),
             browser_fallback=BROWSER_DOWNLOAD_ENABLED,
+            local_index=_zot_index_or_none(),
         )
         log_download_plan(logger, plan)
         plan_file = emit_download_plan(logger, plan, args.o)
@@ -590,6 +594,7 @@ def run_unified_input_workflow(
         limit=args.l,
         resolver=fetcher,
         oa_resolver=getattr(fetcher, "oa_resolver", None),
+        local_index=_zot_index_or_none(),
         logger=logger,
     )
     log_download_plan(logger, plan)
@@ -856,7 +861,14 @@ def run_ablesci_submit_workflow(
 
     def _already_have_pdf(doi: str) -> bool:
         # 已下载到的文献不再发求助，避免浪费积分
-        return store.has({"pmcid": "", "doi": doi})
+        if store.has({"pmcid": "", "doi": doi}):
+            return True
+        # 本地 Zotero 文库已有同样跳过（含 zot CLI 索引）
+        with contextlib.suppress(Exception):
+            from .zot_local import get_index
+
+            return get_index().has(doi)
+        return False
 
     tracked = [doi for doi in dois if _already_tracked(doi)]
     have_pdf = [doi for doi in dois if doi not in tracked and _already_have_pdf(doi)]
@@ -1019,6 +1031,65 @@ def run_ablesci_collect_workflow(
     )
 
 
+def _try_assist_from_local(
+    client: AbleSciClient,
+    brief: dict,
+    output_dir: str,
+    given: dict,
+    state: dict,
+    oa_resolver: Any,
+    logger: Logger,
+) -> bool:
+    """本地文库已有该 DOI 的 PDF 且确认为 OA 时直接上传。
+
+    只在 OA 确认时上传：机构订阅 PDF 的再分发违反订阅协议。
+    """
+    doi = str(brief.get("doi") or "")
+    try:
+        from .zot_local import get_index
+
+        local_path = get_index().path_for(doi)
+    except Exception:  # noqa: BLE001 - 索引不可用时走正常解析链
+        return False
+    if local_path is None:
+        return False
+
+    hits = oa_resolver.resolve_oa_pdfs([doi])
+    if not hits:
+        logger.info("  本地已有该文献，但非 OA（不做再分发），跳过")
+        return False
+
+    upload = client.upload_assist_file(str(brief["assist_id"]), local_path)
+    if upload.get("success"):
+        given[str(brief["assist_id"])] = {
+            "doi": doi,
+            "title": brief.get("title", ""),
+            "point": brief.get("point", 0),
+            "provider": "local_zot",
+            "status": "uploaded",
+            "assisted_at": _now_iso(),
+        }
+        save_state(output_dir, state)
+        logger.info(
+            f"  本地文库文件已上传（+{brief['point']} 分待确认）: {brief['detail_url']}"
+        )
+        return True
+    logger.error(f"  本地文件上传失败: {upload.get('message', '')}")
+    return False
+
+
+
+def _zot_index_or_none() -> object | None:
+    """本地文库索引（未启用或不可用时返回 None）。"""
+    if not ZOT_INDEX_ENABLED:
+        return None
+    with contextlib.suppress(Exception):
+        from .zot_local import get_index
+
+        return get_index()
+    return None
+
+
 def _assist_entry_blocks_retry(entry: dict[str, Any] | None) -> bool:
     """该挂单是否应跳过：已上传永久跳过；无源失败 3 天内不重试。"""
     if not entry:
@@ -1096,6 +1167,16 @@ def run_ablesci_assist_workflow(
             f"[{index}/{min(len(candidates), ABLESCI_ASSIST_MAX_PER_RUN)}] "
             f"尝试应助 {doi}（{brief['point']} 分）"
         )
+        # 本地文库优先：文件已在本地且该 DOI 确认为 OA 时才上传
+        local_uploaded = _try_assist_from_local(
+            client, brief, args.o, given, state, oa_resolver, logger
+        )
+        if local_uploaded:
+            assisted += 1
+            if index < len(candidates[:ABLESCI_ASSIST_MAX_PER_RUN]):
+                time.sleep(ABLESCI_ASSIST_SPACING)
+            continue
+
         hits = oa_resolver.resolve_oa_pdfs([doi])
         if not hits:
             logger.info("  解析链未命中，跳过（3 天内不再重试该单）")

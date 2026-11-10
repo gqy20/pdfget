@@ -15,6 +15,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import re
+import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -25,6 +26,7 @@ from .config import (
     BROWSER_CHALLENGE_WAIT,
     BROWSER_DOWNLOAD_CDP,
     BROWSER_DOWNLOAD_TIMEOUT,
+    BROWSER_HOST_SPACING,
     BROWSER_PROFILE_DIR,
     BROWSER_USER_VERIFY_TIMEOUT,
 )
@@ -83,6 +85,56 @@ def _same_host_pdf_url(page_url: str, doi: str) -> str | None:
     if "springer.com" in host:
         return f"https://{host}/content/pdf/{doi}.pdf"
     return None
+
+
+# DOI 前缀 → 出版社标识（用于同站限速）
+_PUBLISHER_BY_PREFIX = {
+    "10.1016": "elsevier",
+    "10.1038": "nature",
+    "10.1021": "acs",
+    "10.1113": "wiley",
+    "10.1002": "wiley",
+    "10.1093": "oup",
+    "10.1128": "asm",
+    "10.1039": "rsc",
+    "10.1007": "springer",
+    "10.1080": "tandf",
+    "10.1177": "sage",
+    "10.1186": "bmc",
+    "10.1001": "jama",
+    "10.1056": "nejm",
+    "10.1126": "science",
+    "10.1103": "aps",
+}
+
+_throttle_lock = threading.Lock()
+_last_fetch_at: dict[str, float] = {}
+
+
+def publisher_key(doi: str) -> str:
+    """DOI → 出版社标识（未知前缀回落到 DOI 前缀本身）。"""
+    prefix = (doi or "").split("/")[0]
+    return _PUBLISHER_BY_PREFIX.get(prefix, prefix or "unknown")
+
+
+def _throttle_publisher(doi: str, logger: Any) -> None:
+    """同一出版社的两次取件之间保持最小间隔（默认 20 秒）。"""
+    if BROWSER_HOST_SPACING <= 0:
+        return
+    key = publisher_key(doi)
+    with _throttle_lock:
+        last = _last_fetch_at.get(key)
+        now = time.time()
+        wait = BROWSER_HOST_SPACING - (now - last) if last else 0
+        if wait > 0:
+            logger.info(f"同站限速：{key} 等待 {wait:.0f} 秒")
+        _last_fetch_at[key] = now + max(wait, 0)
+    if wait > 0:
+        time.sleep(wait)
+
+
+# 线程级浏览器会话（同一线程内复用，避免每篇重新过验证）
+_thread_session = threading.local()
 
 
 class _PdfCapture:
@@ -204,6 +256,7 @@ class BrowserFetcher:
     def __init__(self, timeout: int | None = None):
         self.timeout = timeout or BROWSER_DOWNLOAD_TIMEOUT
         self.logger = get_logger(__name__)
+        self._needs_verification = False
 
     def fetch(self, doi: str, save_path: str | Path) -> dict[str, Any]:
         """打开 DOI 落地页并尝试下载 PDF，返回结果字典。"""
@@ -212,6 +265,7 @@ class BrowserFetcher:
             "path": str(save_path),
             "source_url": "",
             "message": "",
+            "needs_verification": False,
         }
         doi = (doi or "").strip()
         if not doi:
@@ -225,94 +279,137 @@ class BrowserFetcher:
             )
 
         path = Path(save_path)
-        with factory() as playwright:
-            browser = None
-            context = None
-            owns_browser = True
-            cdp_url = (BROWSER_DOWNLOAD_CDP or "").strip()
-            if cdp_url:
-                # 连接用户自己的 Chrome（真实浏览器指纹，可过出版社风控）
-                if cdp_url in {"1", "true", "True"}:
-                    cdp_url = "http://127.0.0.1:9222"
-                try:
-                    browser = playwright.chromium.connect_over_cdp(cdp_url)
-                except Exception as exc:  # noqa: BLE001
-                    raise BrowserUnavailable(
-                        f"无法连接 CDP（{cdp_url}）: {exc}"
-                    ) from exc
-                owns_browser = False
-                context = (
-                    browser.contexts[0] if browser.contexts else browser.new_context()
-                )
-            else:
-                last_error: Exception | None = None
-                for channel in _CHANNELS:
-                    try:
-                        context = _launch(playwright, channel)
-                        break
-                    except Exception as exc:  # noqa: BLE001 - 渠道逐个降级
-                        last_error = exc
-                        self.logger.debug(
-                            f"浏览器渠道失败（{channel or 'chromium'}）: {exc}"
-                        )
-                if context is None:
-                    raise BrowserUnavailable(f"无法启动浏览器: {last_error}")
+        self._needs_verification = False
+        _throttle_publisher(doi, self.logger)
+        context = self._ensure_context(factory)
 
-            page = None
+        page = None
+        try:
+            page = context.new_page()
+            landing = f"https://doi.org/{doi}"
             try:
-                # 始终新开标签页：避免复用旧页面残留状态
-                page = context.new_page()
-                landing = f"https://doi.org/{doi}"
-                try:
-                    page.goto(
-                        landing,
-                        wait_until="domcontentloaded",
-                        timeout=self.timeout * 1000,
-                    )
-                except Exception as exc:  # noqa: BLE001 - 落地页慢时继续尝试取链接
-                    self.logger.debug(f"落地页加载异常（{doi}）: {exc}")
+                page.goto(
+                    landing,
+                    wait_until="domcontentloaded",
+                    timeout=self.timeout * 1000,
+                )
+            except Exception as exc:  # noqa: BLE001 - 落地页慢时继续尝试取链接
+                self.logger.debug(f"落地页加载异常（{doi}）: {exc}")
 
-                # 等 Cloudflare/人机校验自然通过（实测约 20 秒）
-                if not self._wait_for_challenge(page):
-                    self.logger.debug("人机校验未在等待窗口内通过，仍尝试提取链接")
-                candidates = self._candidate_pdf_urls(context, page, doi)
-                if not candidates:
-                    result["message"] = "落地页未找到可下载的 PDF 链接"
-                    return result
+            if not self._wait_for_challenge(page):
+                self.logger.debug("人机校验未在等待窗口内通过，仍尝试提取链接")
+            result["needs_verification"] = self._needs_verification
 
-                capture = _PdfCapture(context, page, path, self.logger)
-                try:
-                    for url in candidates:
-                        # 1) 非浏览器 HTTP 客户端快路径（无风控时最快）
-                        if self._download_via_context(context, url, path):
-                            result.update(success=True, source_url=url)
-                            return result
-                        # 2) 浏览器真实网络栈 + CDP 拦截响应体
-                        if capture.grab(url, self._wait_for_challenge):
-                            result.update(success=True, source_url=url)
-                            return result
-                finally:
-                    capture.close()
-
-                if self._redirected_to_abstract(page):
-                    result["message"] = (
-                        "无订阅权限：PDF 地址被重定向回摘要页"
-                        "（需校园网/VPN 或 CARSI 登录后重试）"
-                    )
-                else:
-                    result["message"] = "落地页未找到可下载的 PDF 链接"
+            candidates = self._candidate_pdf_urls(context, page, doi)
+            if not candidates:
+                result["message"] = "落地页未找到可下载的 PDF 链接"
                 return result
+
+            capture = _PdfCapture(context, page, path, self.logger)
+            try:
+                for url in candidates:
+                    # 1) 非浏览器 HTTP 客户端快路径（无风控时最快）
+                    if self._download_via_context(context, url, path):
+                        result.update(success=True, source_url=url)
+                        return result
+                    # 2) 浏览器真实网络栈 + CDP 拦截响应体
+                    if capture.grab(url, self._wait_for_challenge):
+                        result.update(success=True, source_url=url)
+                        return result
+                    result["needs_verification"] = (
+                        result["needs_verification"] or self._needs_verification
+                    )
             finally:
-                if page is not None:
-                    with contextlib.suppress(Exception):
-                        page.close()
-                if owns_browser:
-                    with contextlib.suppress(Exception):  # 清理失败不影响结果
-                        if context is not None:
-                            context.close()
-                    with contextlib.suppress(Exception):
-                        if browser is not None:
-                            browser.close()
+                capture.close()
+
+            if self._redirected_to_abstract(page):
+                result["message"] = (
+                    "无订阅权限：PDF 地址被重定向回摘要页"
+                    "（需校园网/VPN 或 CARSI 登录后重试）"
+                )
+            elif result["needs_verification"]:
+                result["message"] = "需要人工完成人机验证：证书窗口填写后重试"
+            else:
+                result["message"] = "落地页未找到可下载的 PDF 链接"
+            return result
+        finally:
+            if page is not None:
+                with contextlib.suppress(Exception):
+                    page.close()
+
+    # ------------------------------------------------------------------
+    # 浏览器会话（线程级复用）
+    # ------------------------------------------------------------------
+
+    def _ensure_context(self, factory: Any) -> Any:
+        """返回当前线程复用的浏览器上下文（首次使用时启动）。"""
+        state = _thread_session
+        mode = "cdp" if (BROWSER_DOWNLOAD_CDP or "").strip() else "local"
+        context = getattr(state, "context", None)
+        if context is not None and getattr(state, "mode", None) == mode:
+            try:
+                _ = context.pages  # 健康检查：浏览器被关掉会抛错
+                return context
+            except Exception:  # noqa: BLE001
+                self._reset_session()
+        else:
+            self._reset_session()
+            state.mode = mode
+
+        playwright = getattr(state, "playwright", None)
+        if playwright is None:
+            playwright = factory().start()
+            state.playwright = playwright
+
+        if mode == "cdp":
+            cdp_url = (BROWSER_DOWNLOAD_CDP or "").strip()
+            if cdp_url in {"1", "true", "True"}:
+                cdp_url = "http://127.0.0.1:9222"
+            try:
+                browser = playwright.chromium.connect_over_cdp(cdp_url)
+            except Exception as exc:  # noqa: BLE001
+                self._reset_session()
+                raise BrowserUnavailable(f"无法连接 CDP（{cdp_url}）: {exc}") from exc
+            state.browser = browser
+            state.owns_browser = False
+            context = browser.contexts[0] if browser.contexts else browser.new_context()
+        else:
+            last_error: Exception | None = None
+            context = None
+            for channel in _CHANNELS:
+                try:
+                    context = _launch(playwright, channel)
+                    break
+                except Exception as exc:  # noqa: BLE001 - 渠道逐个降级
+                    last_error = exc
+                    self.logger.debug(
+                        f"浏览器渠道失败（{channel or 'chromium'}）: {exc}"
+                    )
+            if context is None:
+                self._reset_session()
+                raise BrowserUnavailable(f"无法启动浏览器: {last_error}")
+            state.owns_browser = True
+        state.context = context
+        return context
+
+    def _reset_session(self) -> None:
+        """清理当前线程的浏览器会话（失败忽略）。"""
+        state = _thread_session
+        context = getattr(state, "context", None)
+        if context is not None and getattr(state, "owns_browser", True):
+            with contextlib.suppress(Exception):
+                context.close()
+        playwright = getattr(state, "playwright", None)
+        if playwright is not None:
+            with contextlib.suppress(Exception):
+                playwright.stop()
+        for attr in ("context", "playwright", "browser", "owns_browser", "mode"):
+            with contextlib.suppress(AttributeError):
+                delattr(state, attr)
+
+    def close(self) -> None:
+        """关闭当前线程的浏览器（批量任务结束后调用）。"""
+        self._reset_session()
 
     # ------------------------------------------------------------------
     # 候选链接与下载（private）
@@ -395,6 +492,7 @@ class BrowserFetcher:
                 if not self._has_human_verification(page):
                     return False
                 human_deadline = now + BROWSER_USER_VERIFY_TIMEOUT
+                self._needs_verification = True
                 if not warned:
                     self._warn_user_verification(page)
                     warned = True

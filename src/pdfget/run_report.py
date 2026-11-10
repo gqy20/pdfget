@@ -19,6 +19,7 @@ FAILURE_ADVICE = {
     "network": "网络或远端服务暂时不可用，建议稍后续跑或降低并发后重试。",
     "not_found": "下载源未找到对应 PDF，建议检查标识符或尝试其他来源。",
     "access_denied": "远端拒绝访问或需要权限，建议手动访问来源页面确认开放状态。",
+    "needs_verification": "需要在浏览器窗口中完成人机验证，完成后重跑该篇即可（同站验证结果会被复用）。",
     "invalid_pdf": "返回内容不是 PDF，建议检查链接是否指向论文页面而不是文件。",
     "source_exhausted": "已尝试所有可用下载源，建议调整来源优先级或补充 DOI/PMCID/arXiv 信息。",
     "metadata_missing": "缺少可下载标识符，建议补充 PMCID、arXiv ID 或 PDF URL。",
@@ -157,6 +158,13 @@ def diagnose_failure(
     """Classify a failed result and return category, retry flag, reason, and advice."""
     if result.get("success"):
         return "", False, "", ""
+    if result.get("needs_verification"):
+        return (
+            "needs_verification",
+            True,
+            "human_verification",
+            FAILURE_ADVICE["needs_verification"],
+        )
 
     normalized = normalize_paper_record(paper, str(paper.get("source") or "resume"))
     if not normalized["is_downloadable"]:

@@ -6,12 +6,12 @@ import json
 import time
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Literal, TypedDict, cast
+from typing import Any, Literal, TypedDict, cast
 
 from .paper_schema import PaperRecord, normalize_paper_record
 from .protocols import IdentifierResolver, OAPdfResolver
 
-DownloadStrategy = Literal["pmc", "arxiv", "direct_pdf", "browser"]
+DownloadStrategy = Literal["local", "pmc", "arxiv", "direct_pdf", "browser"]
 PlanStatus = Literal["ready", "skipped"]
 SkipReason = Literal[
     "",
@@ -53,9 +53,14 @@ class DownloadPlan(TypedDict):
 
 
 def choose_download_strategy(
-    paper: PaperRecord, *, browser_fallback: bool = False
+    paper: PaperRecord,
+    *,
+    browser_fallback: bool = False,
+    has_local_copy: bool = False,
 ) -> DownloadStrategy | None:
     """Return the preferred download strategy for a normalized paper record."""
+    if has_local_copy and paper["doi"]:
+        return "local"
     if paper["pmcid"]:
         return "pmc"
     if paper["arxiv_id"]:
@@ -135,6 +140,7 @@ def build_download_plan(
     resolver: IdentifierResolver | None = None,
     oa_resolver: OAPdfResolver | None = None,
     browser_fallback: bool = False,
+    local_index: Any = None,
 ) -> DownloadPlan:
     """Build a download plan from normalized or raw paper dictionaries."""
     normalized_papers = [
@@ -177,7 +183,13 @@ def build_download_plan(
             doi_to_oa=doi_to_oa,
         )
         strategy = choose_download_strategy(
-            normalized, browser_fallback=browser_fallback
+            normalized,
+            browser_fallback=browser_fallback,
+            has_local_copy=bool(
+                local_index is not None
+                and normalized["doi"]
+                and local_index.has(normalized["doi"])
+            ),
         )
         dedupe_key = build_dedupe_key(normalized)
         duplicate_of = seen_ready.get(dedupe_key) if dedupe_key else None

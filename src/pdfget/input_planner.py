@@ -33,6 +33,7 @@ def build_download_plan_from_unified_input(
     limit: int | None = None,
     resolver: IdentifierResolver | None = None,
     oa_resolver: OAPdfResolver | None = None,
+    local_index: object | None = None,
     logger: PlannerLogger | None = None,
 ) -> DownloadPlan:
     """Build a download plan from a CSV path or identifier string."""
@@ -57,6 +58,7 @@ def build_download_plan_from_unified_input(
             resolver=resolver,
             oa_resolver=oa_resolver,
             browser_fallback=BROWSER_DOWNLOAD_ENABLED,
+            local_index=local_index,
         )
 
     if input_type == "csv_file":
@@ -83,6 +85,7 @@ def build_download_plan_from_unified_input(
             resolver=resolver,
             oa_resolver=oa_resolver,
             browser_fallback=BROWSER_DOWNLOAD_ENABLED,
+            local_index=local_index,
         )
 
     if input_type in ["single", "multiple"]:
@@ -100,6 +103,7 @@ def build_download_plan_from_unified_input(
             resolver=resolver,
             oa_resolver=oa_resolver,
             browser_fallback=BROWSER_DOWNLOAD_ENABLED,
+            local_index=local_index,
         )
 
     raise ValueError(f"未知的输入类型: {input_type}")

@@ -117,6 +117,13 @@ BROWSER_USER_VERIFY_TIMEOUT = int(
     os.environ.get("PDFGET_BROWSER_VERIFY_TIMEOUT", "120")
 )
 # 持久化浏览器 profile：点过一次验证后，clearance 对同一站点长期有效
+# 同一出版社两次浏览器取件的最小间隔（秒）：降低触发交互式风控的概率
+BROWSER_HOST_SPACING = float(os.environ.get("PDFGET_BROWSER_HOST_SPACING", "20"))
+
+# 本地 Zotero 文库联动（通过 zot CLI，无需 Zotero 桌面端运行）
+ZOT_CLI = os.environ.get("PDFGET_ZOT_CLI", "zot")
+ZOT_INDEX_ENABLED = os.environ.get("PDFGET_ZOT_LIBRARY", "1") != "0"
+ZOT_INDEX_TTL = int(os.environ.get("PDFGET_ZOT_TTL", "3600"))
 BROWSER_PROFILE_DIR = Path(
     os.environ.get("PDFGET_BROWSER_PROFILE", "")
     or (get_config_dir() / "browser_profile")

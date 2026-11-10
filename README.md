@@ -216,6 +216,27 @@ uv run pdfget -s "machine learning" -l 20
 export PDFGET_OA_EMAIL="you@example.com"
 ```
 
+### 本地 Zotero 文库联动（zot CLI）
+
+通过 [`zot`](https://github.com/) CLI 读取本地 Zotero 文库（**无需 Zotero 桌面端运行**），
+建立 DOI → 本地 PDF 索引，三处生效：
+
+```bash
+# 下载：本地已有 → 直接复制到输出目录（零网络）
+pdfget -m dois.csv -c doi -d -o pdfs
+
+# 科研通提交：本地已有一律跳过（不浪费积分）
+pdfget --ablesci-submit -m pdfs/failed_dois.csv -o pdfs
+
+# 科研通应助：本地已有且确认为 OA → 直接上传（秒传，跳过网络解析）
+pdfget --ablesci-assist -o pdfs
+```
+
+- 索引命令：`zot item find --has-pdf --full --json --all`，缓存 1 小时
+  （`~/.cache/pdfget/zot_index.json`，`PDFGET_ZOT_TTL` 可调）
+- 未安装 zot CLI 时该项能力自动关闭，不影响其他功能
+- 应助上传只做 **OA 确认** 的文献：订阅 PDF 再分发违反订阅协议
+
 ### 浏览器下载通道（机构订阅 / 校园网 IP）
 
 付费墙文献在 OA 解析失败后，可用真实浏览器打开 DOI 落地页取 PDF——
