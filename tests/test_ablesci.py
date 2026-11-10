@@ -1230,7 +1230,27 @@ class TestAssistWorkflow:
         cw.run_ablesci_assist_workflow(
             args, logger=Mock(), client_cls=client_cls, oa_resolver=self._Resolver({})
         )
-        assert load_state(tmp_path)["assists_given"] == {}
+        # 未命中记为 no_source（3 天内不再重试），但不算应助
+        entry = load_state(tmp_path)["assists_given"]["Aaa"]
+        assert entry["status"] == "no_source"
+        assert entry["reason"] == "resolver_miss"
+
+    def test_no_source_entries_retried_after_window(self, tmp_path, config_dir):
+        """no_source 超过 3 天可以重试；未过期则跳过"""
+        assert (
+            cw._assist_entry_blocks_retry(
+                {"status": "no_source", "assisted_at": "2020-01-01T00:00:00"}
+            )
+            is False
+        )
+        assert (
+            cw._assist_entry_blocks_retry(
+                {"status": "no_source", "assisted_at": cw._now_iso()}
+            )
+            is True
+        )
+        assert cw._assist_entry_blocks_retry({"status": "uploaded"}) is True
+        assert cw._assist_entry_blocks_retry({}) is False
 
     def test_undeliverable_file_not_uploaded(self, tmp_path, config_dir):
         save_cookie("k=v")
@@ -1250,5 +1270,7 @@ class TestAssistWorkflow:
         cw.run_ablesci_assist_workflow(
             args, logger=Mock(), client_cls=client_cls, oa_resolver=resolver
         )
-        # 下载失败：不记录、不上传
-        assert load_state(tmp_path)["assists_given"] == {}
+        # 下载失败：记录 no_source 且绝不上传
+        entry = load_state(tmp_path)["assists_given"]["Aaa"]
+        assert entry["status"] == "no_source"
+        assert entry["reason"] == "download_failed"

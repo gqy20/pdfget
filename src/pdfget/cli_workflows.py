@@ -6,7 +6,7 @@ import json
 import time
 import webbrowser
 from collections.abc import Mapping, Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -1015,6 +1015,23 @@ def run_ablesci_collect_workflow(
     )
 
 
+def _assist_entry_blocks_retry(entry: dict[str, Any] | None) -> bool:
+    """该挂单是否应跳过：已上传永久跳过；无源失败 3 天内不重试。"""
+    if not entry:
+        return False
+    status = str(entry.get("status") or "")
+    if status == "uploaded":
+        return True
+    if status != "no_source":
+        return False
+    attempted_at = str(entry.get("assisted_at") or "")
+    try:
+        attempted = datetime.fromisoformat(attempted_at)
+    except ValueError:
+        return False
+    return datetime.now() - attempted < timedelta(days=3)
+
+
 def run_ablesci_assist_workflow(
     args: AbleSciCollectWorkflowArgs,
     *,
@@ -1052,7 +1069,7 @@ def run_ablesci_assist_workflow(
                 f"  跳过高额悬赏单 {assist_id}（{brief['point']} 分，疑似公告/陷阱）"
             )
             continue
-        if assist_id in given:
+        if _assist_entry_blocks_retry(given.get(assist_id)):
             continue
         candidates.append(brief)
 
@@ -1070,16 +1087,35 @@ def run_ablesci_assist_workflow(
         )
         hits = oa_resolver.resolve_oa_pdfs([doi])
         if not hits:
-            logger.info("  解析链未命中，跳过")
+            logger.info("  解析链未命中，跳过（3 天内不再重试该单）")
+            given[str(brief["assist_id"])] = {
+                "doi": doi,
+                "title": brief.get("title", ""),
+                "point": brief.get("point", 0),
+                "status": "no_source",
+                "reason": "resolver_miss",
+                "assisted_at": _now_iso(),
+            }
+            save_state(args.o, state)
             continue
         pdf_url, provider = hits[doi]
-        tmp_path = tmp_dir / f"{assist_id}.pdf"
+        tmp_path = tmp_dir / f"{brief['assist_id']}.pdf"
         download = client.download_file(pdf_url, tmp_path)
         if not download.get("success"):
             logger.info(
                 f"  文件不可交付（{provider}），放弃该单: {download.get('message', '')}"
             )
             tmp_path.unlink(missing_ok=True)
+            given[str(brief["assist_id"])] = {
+                "doi": doi,
+                "title": brief.get("title", ""),
+                "point": brief.get("point", 0),
+                "provider": provider,
+                "status": "no_source",
+                "reason": "download_failed",
+                "assisted_at": _now_iso(),
+            }
+            save_state(args.o, state)
             failed += 1
             continue
 
