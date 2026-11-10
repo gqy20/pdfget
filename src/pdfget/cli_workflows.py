@@ -25,6 +25,7 @@ from .ablesci_browser import AbleSciLoginError, browser_login
 from .bib_input import parse_bibliography_file
 from .config import (
     ABLESCI_ASSIST_MAX_PER_RUN,
+    ABLESCI_ASSIST_SCAN_ITEMS,
     ABLESCI_ASSIST_SCAN_PAGES,
     ABLESCI_ASSIST_SPACING,
     ABLESCI_BASE_URL,
@@ -1051,7 +1052,7 @@ def run_ablesci_assist_workflow(
     state = load_state(args.o)
     given = state["assists_given"]
     briefs = client.list_waiting_assists(
-        max_items=ABLESCI_ASSIST_MAX_PER_RUN * 6, max_pages=ABLESCI_ASSIST_SCAN_PAGES
+        max_items=ABLESCI_ASSIST_SCAN_ITEMS, max_pages=ABLESCI_ASSIST_SCAN_PAGES
     )
     logger.info(f"大厅扫描完成，取到 {len(briefs)} 个挂单")
 
@@ -1072,6 +1073,8 @@ def run_ablesci_assist_workflow(
         if _assist_entry_blocks_retry(given.get(assist_id)):
             continue
         candidates.append(brief)
+        if len(candidates) >= ABLESCI_ASSIST_MAX_PER_RUN:
+            break
 
     logger.info(
         f"守门过滤后候选 {len(candidates)} 单（上限 {ABLESCI_ASSIST_MAX_PER_RUN}）"
