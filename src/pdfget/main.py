@@ -132,6 +132,11 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--wait",
+        action="store_true",
+        help="与 --ablesci-collect 连用：跑完首轮后持续轮询直到全部收齐或超时（默认 30 分钟）",
+    )
+    parser.add_argument(
         "--ablesci-submit",
         action="store_true",
         help="与 -m 连用：把输入中的 DOI 发布为科研通文献求助（每篇消耗 10 积分），而非直接下载",
@@ -256,7 +261,9 @@ def main() -> None:
                     args, logger=logger, oa_resolver=oa_resolver
                 )
             else:
-                run_ablesci_collect_workflow(args, logger=logger)
+                run_ablesci_collect_workflow(
+                    args, logger=logger, wait=getattr(args, "wait", False)
+                )
         except KeyboardInterrupt:
             logger.info("\n用户中断操作")
             raise SystemExit(1) from None

@@ -138,6 +138,11 @@ ABLESCI_BASE_URL = "https://www.ablesci.com"
 ABLESCI_SUBMIT_SPACING = 60.0  # 相邻两次发布求助的间隔（秒），平台低频合规
 ABLESCI_MAX_SUBMITS_PER_RUN = 10  # 单次运行最多发布的求助数量（硬闸）
 ABLESCI_COLLECT_SPACING = 2.0  # 收货时相邻两次详情页轮询的间隔（秒）
+ABLESCI_WAIT_TIMEOUT = int(os.environ.get("PDFGET_ABLESCI_WAIT_TIMEOUT", "1800"))
+# --wait 模式的最长等待时间（秒，默认 30 分钟）
+ABLESCI_WAIT_POLL_INTERVAL = float(
+    os.environ.get("PDFGET_ABLESCI_WAIT_POLL", "60")
+)  # --wait 模式的轮询间隔（秒）
 ABLESCI_TIMEOUT = 15  # 科研通请求超时时间（秒）
 ABLESCI_LOGIN_TIMEOUT = 300  # 浏览器登录等待超时（秒）
 ABLESCI_FILE_VALID_HOURS = 24  # 平台规则：求助完结后文件保留时长（小时）

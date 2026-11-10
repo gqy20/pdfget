@@ -132,6 +132,7 @@ def load_state(output_dir: str | Path) -> dict[str, Any]:
         "updated_at": payload.get("updated_at") or "",
         "assists": dict(payload.get("assists") or {}),
         "assists_given": dict(payload.get("assists_given") or {}),
+        "point_log": list(payload.get("point_log") or []),
     }
 
 
@@ -140,6 +141,7 @@ def save_state(output_dir: str | Path, state: dict[str, Any]) -> Path:
     state["schema"] = STATE_SCHEMA
     state.setdefault("assists", {})
     state.setdefault("assists_given", {})
+    state.setdefault("point_log", [])
     state["updated_at"] = datetime.now().isoformat(timespec="seconds")
     path = _state_path(output_dir)
     path.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -960,3 +962,35 @@ class AbleSciClient:
             if match:
                 return match.group(1)
         return ""
+
+
+def log_point(
+    state: dict[str, Any],
+    entry_type: str,
+    delta: int,
+    *,
+    doi: str = "",
+    note: str = "",
+) -> None:
+    """记录一笔积分变动到状态文件的 point_log。"""
+    state.setdefault("point_log", []).append(
+        {
+            "ts": datetime.now().isoformat(timespec="seconds"),
+            "type": entry_type,
+            "delta": delta,
+            "doi": doi,
+            "note": note,
+        }
+    )
+
+
+def point_balance(state: dict[str, Any]) -> dict[str, int]:
+    """汇总积分账本：返回总支出/总收入/净额。"""
+    spent = earned = 0
+    for entry in state.get("point_log") or []:
+        delta = int(entry.get("delta") or 0)
+        if delta < 0:
+            spent += abs(delta)
+        else:
+            earned += delta
+    return {"spent": spent, "earned": earned, "net": earned - spent}

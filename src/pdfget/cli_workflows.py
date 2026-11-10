@@ -19,6 +19,8 @@ from .ablesci import (
     entry_expired,
     entry_is_active,
     load_state,
+    log_point,
+    point_balance,
     resolve_ablesci_cookie,
     save_cookie,
     save_state,
@@ -35,6 +37,8 @@ from .config import (
     ABLESCI_LOGIN_TIMEOUT,
     ABLESCI_MAX_SUBMITS_PER_RUN,
     ABLESCI_SUBMIT_SPACING,
+    ABLESCI_WAIT_POLL_INTERVAL,
+    ABLESCI_WAIT_TIMEOUT,
     BROWSER_DOWNLOAD_ENABLED,
     DOWNLOAD_BASE_DELAY,
     TIMEOUT,
@@ -1024,18 +1028,61 @@ def run_ablesci_collect_workflow(
     *,
     logger: Logger,
     client_cls: type[AbleSciClient] = AbleSciClient,
+    wait: bool = False,
 ) -> None:
-    """轮询已提交的求助，下载已完成应助的 PDF 到输出目录。"""
-    logger.info("\n科研通求助收货")
+    """轮询已提交的求助，下载已完成应助的 PDF 到输出目录。
+
+    ``wait=True`` 时（CLI 的 ``--wait``），跑完首轮后进入轮询循环，
+    直到所有单到达终态或超时（默认 30 分钟）。
+    """
+    logger.info("\n科研通求助收货" + ("（等待模式）" if wait else ""))
     client = _ablesci_client_or_none(logger, client_cls)
     if client is None:
         return
 
+    total_collected = 0
+    pass_count = 0
+    deadline = time.time() + ABLESCI_WAIT_TIMEOUT
+
+    while True:
+        pass_count += 1
+        collected, waiting, failed, expired_dois = _collect_pass(client, args.o, logger)
+        total_collected += collected
+
+        if not wait or waiting == 0 or time.time() >= deadline:
+            break
+        logger.info(
+            f"\n  第 {pass_count} 轮完成，{waiting} 单仍在等待，"
+            f"{int(deadline - time.time())} 秒后超时，"
+            f"{ABLESCI_WAIT_POLL_INTERVAL:.0f} 秒后重试..."
+        )
+        time.sleep(ABLESCI_WAIT_POLL_INTERVAL)
+
+    # 优化③：过期 DOI 写入重发清单
     state = load_state(args.o)
+    _emit_resubmit_list(state, args.o, logger)
+
+    # 优化⑤：对账应助收益
+    _reconcile_given_assists(client, state, args.o, logger)
+
+    # 优化⑥：积分账本汇总
+    balance = point_balance(state)
+    if balance["spent"] or balance["earned"]:
+        logger.info(
+            f"  积分账本: 支出 {balance['spent']} | 收入 {balance['earned']} | "
+            f"净额 {'+' if balance['net'] >= 0 else ''}{balance['net']}"
+        )
+
+    logger.info(f"\n科研通收货完成（共 {pass_count} 轮）: 累计成功 {total_collected}")
+
+
+def _collect_pass(
+    client: AbleSciClient, output_dir: str, logger: Logger
+) -> tuple[int, int, int, list[str]]:
+    """单轮收集：返回 (成功数, 等待数, 失败数, 过期DOI列表)。"""
+    state = load_state(output_dir)
     assists = state["assists"]
 
-    # 收集范围 = 本地跟踪中的单 ∪ 平台侧「待确认」的单
-    # （后者用于在网页上手动发布的求助，本地没有记录）
     tracked: dict[str, dict] = {
         doi: meta for doi, meta in assists.items() if entry_is_active(meta)
     }
@@ -1048,7 +1095,6 @@ def run_ablesci_collect_workflow(
             "point": 0,
             "title": "",
         }
-    # 修复④：也纳入"求助中"的单——本地 assist_id 为空的记录由此治愈
     for assist_id in client.list_my_waiting_requests():
         if any(str(meta.get("assist_id")) == assist_id for meta in tracked.values()):
             continue
@@ -1059,40 +1105,40 @@ def run_ablesci_collect_workflow(
             "title": "",
         }
     if not tracked:
-        logger.info("没有待收取的求助（可先用 --ablesci-submit 提交）")
-        return
+        logger.info("  本轮没有待收取的求助")
+        return 0, 0, 0, []
 
-    pending = tracked
-    store = LocalPDFStore(args.o)
+    store = LocalPDFStore(output_dir)
     collected = failed = waiting = 0
-    for index, (doi, meta) in enumerate(pending.items(), 1):
+    expired_dois: list[str] = []
+    for index, (doi, meta) in enumerate(tracked.items(), 1):
         assist_id = str(meta.get("assist_id") or "")
         if not assist_id:
-            logger.warning(f"[{index}/{len(pending)}] {doi} 缺少求助单号，跳过")
+            logger.warning(f"  [{index}/{len(tracked)}] {doi} 缺少求助单号，跳过")
             failed += 1
             continue
-        logger.info(f"[{index}/{len(pending)}] 检查求助: {doi}")
+        logger.info(f"  [{index}/{len(tracked)}] 检查: {doi}")
         status = client.get_assist_status(assist_id)
-        # 平台侧发现的单：以详情页 DOI 为准，便于写入状态与文件命名
         if doi.startswith("assist:") and status.get("doi"):
             doi = str(status["doi"])
             meta["doi"] = doi
         message = str(status.get("message") or "")
         if "登录已过期" in message:
             logger.error(message)
-            return
+            return collected, waiting, failed, expired_dois
 
         if status.get("file_deleted") or entry_expired(meta):
             meta["status"] = "expired"
-            logger.warning("  求助文件已超过 24 小时窗口被删除（如仍需要请重新提交）")
+            expired_dois.append(doi)
+            logger.warning("  求助文件已超 24 小时窗口被删除")
             failed += 1
         elif status.get("file_ready"):
             if _collect_ablesci_file(client, doi, status, meta, store, logger):
                 collected += 1
+                log_point(state, "collect", 0, doi=doi, note="收货完成")
             else:
                 failed += 1
         elif status.get("awaiting_confirm") and status.get("assist_file_id"):
-            # 待确认：先采纳（支付悬赏），再重新查询以拿到下载链接
             accepted = client.accept_file(str(status["assist_file_id"]))
             if accepted.get("success"):
                 logger.info("  已采纳应助文件，重新检查下载链接")
@@ -1109,25 +1155,37 @@ def run_ablesci_collect_workflow(
         elif status.get("state") == "completed":
             meta["status"] = "completed"
             meta.setdefault("completed_at", _now_iso())
-            logger.info("  求助已完结但暂无文件链接，稍后再试")
             waiting += 1
         else:
-            logger.info(f"  状态: {status.get('state', 'pending')}，继续等待")
             waiting += 1
-        # 平台侧发现的单：解析出 DOI 后写入状态，便于下次直接跟踪
+
         if not doi.startswith("assist:"):
             meta["assist_id"] = assist_id
             meta["doi"] = doi
             state["assists"][doi] = meta
-        save_state(args.o, state)
-        if index < len(pending):
+        save_state(output_dir, state)
+        if index < len(tracked):
             time.sleep(ABLESCI_COLLECT_SPACING)
 
-    # 修复⑤：对账应助收益（uploaded → credited）
-    _reconcile_given_assists(client, state, args.o, logger)
+    return collected, waiting, failed, expired_dois
 
+
+def _emit_resubmit_list(state: dict, output_dir: str, logger: Logger) -> None:
+    """优化③：把过期/失败的 DOI 写入 resubmit_dois.csv，可直接回喂 submit。"""
+    dois: list[str] = []
+    for doi, meta in (state.get("assists") or {}).items():
+        if meta.get("status") == "expired" and doi not in dois:
+            dois.append(doi)
+    if not dois:
+        return
+    path = Path(output_dir) / "resubmit_dois.csv"
+    with open(path, "w", encoding="utf-8", newline="") as fp:
+        fp.write("doi\n")
+        for doi in dois:
+            fp.write(f"{doi}\n")
     logger.info(
-        f"\n科研通收货完成: 成功 {collected}，等待中 {waiting}，失败/过期 {failed}"
+        f"  过期可重发 DOI 已导出: {path}"
+        f"（pdfget --ablesci-submit -m {path.name} -o {output_dir}）"
     )
 
 
@@ -1386,6 +1444,13 @@ def run_ablesci_assist_workflow(
                 "status": "uploaded",
                 "assisted_at": _now_iso(),
             }
+            log_point(
+                state,
+                "assist",
+                int(brief.get("point") or 0),
+                doi=doi,
+                note="应助上传（待确认）",
+            )
             save_state(args.o, state)
             logger.info(
                 f"  应助文件已上传（+{brief['point']} 分待确认）: {brief['detail_url']}"
