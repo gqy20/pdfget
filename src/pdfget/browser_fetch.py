@@ -71,6 +71,7 @@ def _same_host_pdf_url(page_url: str, doi: str) -> str | None:
     （如 physoc.onlinelibrary.wiley.com）有效；改用同主机 /doi/pdf/ 可
     复用 clearance，避免再次触发人机校验。
     """
+    host = ""
     with contextlib.suppress(Exception):
         host = page_url.split("/")[2]
     if not host:
@@ -95,6 +96,8 @@ class _PdfCapture:
         "*doi/pdfdirect*",
         "*doi/epdf*",
         "*content/pdf*",
+        "*pdfft*",
+        "*.pdf*",
     )
 
     def __init__(self, context: Any, page: Any, path: Path, logger: Any):
