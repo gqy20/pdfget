@@ -11,7 +11,7 @@ from typing import Literal, TypedDict, cast
 from .paper_schema import PaperRecord, normalize_paper_record
 from .protocols import IdentifierResolver, OAPdfResolver
 
-DownloadStrategy = Literal["pmc", "arxiv", "direct_pdf"]
+DownloadStrategy = Literal["pmc", "arxiv", "direct_pdf", "browser"]
 PlanStatus = Literal["ready", "skipped"]
 SkipReason = Literal[
     "",
@@ -52,7 +52,9 @@ class DownloadPlan(TypedDict):
     entries: list[DownloadPlanEntry]
 
 
-def choose_download_strategy(paper: PaperRecord) -> DownloadStrategy | None:
+def choose_download_strategy(
+    paper: PaperRecord, *, browser_fallback: bool = False
+) -> DownloadStrategy | None:
     """Return the preferred download strategy for a normalized paper record."""
     if paper["pmcid"]:
         return "pmc"
@@ -60,6 +62,9 @@ def choose_download_strategy(paper: PaperRecord) -> DownloadStrategy | None:
         return "arxiv"
     if paper["pdf_url"]:
         return "direct_pdf"
+    # 浏览器通道：有 DOI 即可尝试机构订阅取件（opt-in）
+    if browser_fallback and paper["doi"]:
+        return "browser"
     return None
 
 
@@ -129,6 +134,7 @@ def build_download_plan(
     source: str = "unknown",
     resolver: IdentifierResolver | None = None,
     oa_resolver: OAPdfResolver | None = None,
+    browser_fallback: bool = False,
 ) -> DownloadPlan:
     """Build a download plan from normalized or raw paper dictionaries."""
     normalized_papers = [
@@ -170,7 +176,9 @@ def build_download_plan(
             doi_to_pmcid=doi_to_pmcid,
             doi_to_oa=doi_to_oa,
         )
-        strategy = choose_download_strategy(normalized)
+        strategy = choose_download_strategy(
+            normalized, browser_fallback=browser_fallback
+        )
         dedupe_key = build_dedupe_key(normalized)
         duplicate_of = seen_ready.get(dedupe_key) if dedupe_key else None
         status: PlanStatus = "ready" if strategy and duplicate_of is None else "skipped"

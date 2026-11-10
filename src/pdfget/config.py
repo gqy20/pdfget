@@ -102,6 +102,17 @@ S2_API_KEY = os.environ.get(
     "PDFGET_S2_API_KEY", ""
 )  # Semantic Scholar key；未配置时该源不参与
 
+# 浏览器下载通道（机构订阅/校园网 IP）：用真实浏览器打开 DOI 落地页取 PDF
+BROWSER_DOWNLOAD_ENABLED = os.environ.get("PDFGET_BROWSER_DOWNLOAD", "") in {
+    "1",
+    "true",
+    "True",
+}
+BROWSER_DOWNLOAD_TIMEOUT = 45  # 单篇浏览器取件超时（秒）
+# 连接你正在运行的 Chrome（CDP）：设置形如 http://127.0.0.1:9222，
+# 适用于出版社 Cloudflare 拦截自动化浏览器的场景（用真实浏览器会话）
+BROWSER_DOWNLOAD_CDP = os.environ.get("PDFGET_BROWSER_CDP", "")
+
 # 科研通（AbleSci）文献求助设置 —— 用户 opt-in 兜底通道，无凭据时整条通道不存在
 ABLESCI_COOKIE = os.environ.get("PDFGET_ABLESCI_COOKIE", "")  # 环境变量优先于凭据文件
 ABLESCI_BASE_URL = "https://www.ablesci.com"

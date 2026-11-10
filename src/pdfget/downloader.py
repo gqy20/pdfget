@@ -13,6 +13,8 @@ from typing import Any
 
 import requests
 
+from .browser_fetch import BrowserFetcher, BrowserUnavailable
+from .config import BROWSER_DOWNLOAD_ENABLED
 from .logger import get_logger
 from .paper_schema import normalize_paper_record
 from .pmc_oa_service import PMCOAService
@@ -42,12 +44,18 @@ class PDFDownloader:
     ):
         self.logger = get_logger(__name__)
         self.session = session
-        self.source_priority = source_priority or [
-            "pmc",
-            "europe_pmc",
-            "arxiv",
-            "direct",
-        ]
+        self.source_priority = list(
+            source_priority
+            or [
+                "pmc",
+                "europe_pmc",
+                "arxiv",
+                "direct",
+            ]
+        )
+        # 浏览器通道仅在开启时作为最后兜底
+        if BROWSER_DOWNLOAD_ENABLED and "browser" not in self.source_priority:
+            self.source_priority.append("browser")
         self.store = LocalPDFStore(output_dir)
         self.pmc_oa_service = PMCOAService(str(self.store.output_dir), session)
 
@@ -63,13 +71,37 @@ class PDFDownloader:
         ``paper_schema.normalize_paper_record`` before dispatch.
         """
         record = normalize_paper_record(paper, str(paper.get("source") or ""))
+        attempts: list[dict[str, Any]] = []
+        last_failure: dict[str, Any] | None = None
+        pmcid_tried = False
+
         for source in self.source_priority:
+            result: dict[str, Any] | None = None
             if source in {"pmc", "europe_pmc"} and record.get("pmcid"):
-                return self._via_pmcid(record)
-            if source == "arxiv" and record.get("arxiv_id"):
-                return self._via_arxiv(record)
-            if source == "direct" and record.get("pdf_url"):
-                return self._via_direct(record)
+                if pmcid_tried:  # _via_pmcid 内部已按优先级串联两个 PMC 源
+                    continue
+                pmcid_tried = True
+                result = self._via_pmcid(record)
+            elif source == "arxiv" and record.get("arxiv_id"):
+                result = self._via_arxiv(record)
+            elif source == "direct" and record.get("pdf_url"):
+                result = self._via_direct(record)
+            elif source == "browser" and record.get("doi"):
+                result = self._via_browser(record)
+
+            if result is None:
+                continue
+            if result["success"]:
+                if attempts:  # 保留前面来源的失败明细
+                    result["attempts"] = attempts + list(result.get("attempts") or [])
+                return result
+            # 失败时继续尝试后续来源（如 direct 403 后走 browser 兜底）
+            attempts.extend(result.get("attempts") or [])
+            last_failure = result
+
+        if last_failure is not None:
+            last_failure["attempts"] = attempts
+            return last_failure
         return self._build_result(
             success=False,
             stage="resolve_identifier",
@@ -171,6 +203,62 @@ class PDFDownloader:
         result["source"] = "arxiv"
         result["attempts"] = [self._attempt_from_result("arxiv", result, url=url)]
         return result
+
+    def _via_browser(self, record: dict[str, Any]) -> dict[str, Any]:
+        """通过真实浏览器（机构 IP/订阅会话）按 DOI 取件。"""
+        doi = str(record.get("doi") or "")
+        path = self.store.path_for(record)
+        attempts: list[dict[str, Any]] = []
+        try:
+            fetcher = BrowserFetcher()
+            result = fetcher.fetch(doi, path)
+        except BrowserUnavailable as exc:
+            self.logger.error(f"浏览器通道不可用: {exc}")
+            return self._build_result(
+                success=False,
+                stage="download_pdf",
+                source="browser",
+                error=str(exc),
+                doi=doi,
+                attempts=[
+                    {
+                        "source": "browser",
+                        "success": False,
+                        "stage": "download_pdf",
+                        "error": str(exc),
+                    }
+                ],
+            )
+
+        attempts.append(
+            {
+                "source": "browser",
+                "success": bool(result.get("success")),
+                "stage": "download_pdf",
+                **({"error": result["message"]} if result.get("message") else {}),
+                **({"url": result["source_url"]} if result.get("source_url") else {}),
+            }
+        )
+        if result.get("success"):
+            self.logger.info(f"PDF 下载成功（浏览器通道）: {path}")
+            return self._build_result(
+                success=True,
+                stage="download_pdf",
+                source="browser",
+                path=str(path),
+                doi=doi,
+                source_url=str(result.get("source_url") or ""),
+                content_length=path.stat().st_size if path.exists() else 0,
+                attempts=attempts,
+            )
+        return self._build_result(
+            success=False,
+            stage="download_pdf",
+            source="browser",
+            error=str(result.get("message") or "浏览器取件失败"),
+            doi=doi,
+            attempts=attempts,
+        )
 
     def _via_direct(self, record: dict[str, Any]) -> dict[str, Any]:
         pdf_url = record.get("pdf_url", "")

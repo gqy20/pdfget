@@ -33,6 +33,7 @@ from .config import (
     ABLESCI_LOGIN_TIMEOUT,
     ABLESCI_MAX_SUBMITS_PER_RUN,
     ABLESCI_SUBMIT_SPACING,
+    BROWSER_DOWNLOAD_ENABLED,
     DOWNLOAD_BASE_DELAY,
     TIMEOUT,
 )
@@ -148,7 +149,7 @@ def log_download_stats(logger: Logger, results: list[DownloadResult]) -> dict[st
 
 def parse_source_priority(value: str) -> list[str]:
     """Parse and validate a comma-separated download source priority string."""
-    allowed = {"pmc", "europe_pmc", "arxiv", "direct"}
+    allowed = {"pmc", "europe_pmc", "arxiv", "direct", "browser"}
     sources = [source.strip() for source in value.split(",") if source.strip()]
     unknown = [source for source in sources if source not in allowed]
     if unknown:
@@ -436,6 +437,7 @@ def load_resume_plan_or_papers(
                 source="resume",
                 resolver=fetcher,
                 oa_resolver=getattr(fetcher, "oa_resolver", None),
+                browser_fallback=BROWSER_DOWNLOAD_ENABLED,
             ),
             "run_summary",
         )
@@ -504,6 +506,7 @@ def run_search_workflow(
             source="search",
             resolver=fetcher,
             oa_resolver=getattr(fetcher, "oa_resolver", None),
+            browser_fallback=BROWSER_DOWNLOAD_ENABLED,
         )
         log_download_plan(logger, plan)
         plan_file = emit_download_plan(logger, plan, args.o)

@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Protocol, cast
 
 from .bib_input import parse_bibliography_file
+from .config import BROWSER_DOWNLOAD_ENABLED
 from .download_plan import DownloadPlan, IdentifierResolver, build_download_plan
 from .input_parser import (
     auto_detect_column,
@@ -55,6 +56,7 @@ def build_download_plan_from_unified_input(
             source="unified_input",
             resolver=resolver,
             oa_resolver=oa_resolver,
+            browser_fallback=BROWSER_DOWNLOAD_ENABLED,
         )
 
     if input_type == "csv_file":
@@ -76,7 +78,11 @@ def build_download_plan_from_unified_input(
         if limit is not None and limit > 0:
             papers = papers[:limit]
         return build_download_plan(
-            papers, source="unified_input", resolver=resolver, oa_resolver=oa_resolver
+            papers,
+            source="unified_input",
+            resolver=resolver,
+            oa_resolver=oa_resolver,
+            browser_fallback=BROWSER_DOWNLOAD_ENABLED,
         )
 
     if input_type in ["single", "multiple"]:
@@ -89,7 +95,11 @@ def build_download_plan_from_unified_input(
         if limit:
             papers = papers[:limit]
         return build_download_plan(
-            papers, source="unified_input", resolver=resolver, oa_resolver=oa_resolver
+            papers,
+            source="unified_input",
+            resolver=resolver,
+            oa_resolver=oa_resolver,
+            browser_fallback=BROWSER_DOWNLOAD_ENABLED,
         )
 
     raise ValueError(f"未知的输入类型: {input_type}")

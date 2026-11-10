@@ -19,6 +19,7 @@ license = {text = "MIT"}
 
 [project.optional-dependencies]
 ablesci = ["playwright>=1.40"]
+browser = ["playwright>=1.40"]
 
 [project.scripts]
 pdfget = "pdfget.__main__:main"

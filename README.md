@@ -216,6 +216,30 @@ uv run pdfget -s "machine learning" -l 20
 export PDFGET_OA_EMAIL="you@example.com"
 ```
 
+### 浏览器下载通道（机构订阅 / 校园网 IP）
+
+付费墙文献在 OA 解析失败后，可用真实浏览器打开 DOI 落地页取 PDF——
+访问权来自你的机构订阅或校园网 IP，工具只负责自动化取件：
+
+```bash
+pip install "pdfget[browser]"
+
+# 方式一：自动启动浏览器（部分出版社的 Cloudflare 会拦截自动化浏览器）
+set PDFGET_BROWSER_DOWNLOAD=1
+pdfget -m dois.csv -c doi -d
+
+# 方式二（推荐，绕过风控）：先以调试端口启动你自己的 Chrome
+#   chrome.exe --remote-debugging-port=9222
+# 然后让 pdfget 连接它（使用你的真实浏览器指纹与登录态）
+set PDFGET_BROWSER_CDP=http://127.0.0.1:9222
+set PDFGET_BROWSER_DOWNLOAD=1
+pdfget -m dois.csv -c doi -d
+```
+
+- 仅用于**个人**科研取用；机构订阅 PDF 不可再分发给他人（因此不能用于科研通应助）
+- 仅在 OA 解析（Unpaywall/OpenAlex/S2/预印本）全部失败后作为末位兜底
+- `--source-priority ... ,browser` 可显式控制它在优先级中的位置
+
 ### 科研通文献求助通道（可选兜底）
 
 对 OA 解析和 PMC 都拿不到的付费墙文献，PDFGet 支持通过你自己的
