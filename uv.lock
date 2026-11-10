@@ -657,6 +657,9 @@ dependencies = [
 ablesci = [
     { name = "playwright" },
 ]
+browser = [
+    { name = "playwright" },
+]
 
 [package.dev-dependencies]
 dev = [
@@ -674,10 +677,11 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "playwright", marker = "extra == 'ablesci'", specifier = ">=1.40" },
+    { name = "playwright", marker = "extra == 'browser'", specifier = ">=1.40" },
     { name = "requests", specifier = ">=2.31.0" },
     { name = "structlog", specifier = ">=25.0.0" },
 ]
-provides-extras = ["ablesci"]
+provides-extras = ["ablesci", "browser"]
 
 [package.metadata.requires-dev]
 dev = [
