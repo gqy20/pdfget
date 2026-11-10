@@ -230,3 +230,24 @@ class TestDirectFallsThroughToBrowser:
         assert result["source"] == "browser"
         # 失败尝试被保留在聚合明细里
         assert any(a["source"] == "direct" for a in result.get("attempts", []))
+
+
+class TestChallengeWait:
+    def test_challenge_title_detection(self):
+        assert BrowserFetcher._challenge_title("请稍候…") is True
+        assert BrowserFetcher._challenge_title("Just a moment...") is True
+        assert (
+            BrowserFetcher._challenge_title("Attention Required! | Cloudflare") is True
+        )
+        assert BrowserFetcher._challenge_title("") is True
+        assert BrowserFetcher._challenge_title("A Paper Title - Wiley") is False
+
+    def test_waits_until_challenge_clears(self):
+        page = Mock()
+        page.title.side_effect = ["Just a moment...", "请稍候…", "Real Paper Title"]
+        assert BrowserFetcher()._wait_for_challenge(page, wait_seconds=10) is True
+
+    def test_returns_false_when_challenge_persists(self):
+        page = Mock()
+        page.title.return_value = "Just a moment..."
+        assert BrowserFetcher()._wait_for_challenge(page, wait_seconds=2) is False

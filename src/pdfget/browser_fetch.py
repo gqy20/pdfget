@@ -14,11 +14,16 @@ from __future__ import annotations
 
 import contextlib
 import re
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from .config import BROWSER_DOWNLOAD_CDP, BROWSER_DOWNLOAD_TIMEOUT
+from .config import (
+    BROWSER_CHALLENGE_WAIT,
+    BROWSER_DOWNLOAD_CDP,
+    BROWSER_DOWNLOAD_TIMEOUT,
+)
 from .logger import get_logger
 
 _CHANNELS: tuple[str | None, ...] = ("chrome", "msedge", None)
@@ -153,8 +158,10 @@ class BrowserFetcher:
                 if context is None:
                     raise BrowserUnavailable(f"无法启动浏览器: {last_error}")
 
+            page = None
             try:
-                page = context.pages[0] if context.pages else context.new_page()
+                # 始终新开标签页：避免复用旧页面残留状态
+                page = context.new_page()
                 landing = f"https://doi.org/{doi}"
                 try:
                     page.goto(
@@ -165,14 +172,37 @@ class BrowserFetcher:
                 except Exception as exc:  # noqa: BLE001 - 落地页慢时继续尝试取链接
                     self.logger.debug(f"落地页加载异常（{doi}）: {exc}")
 
+                # 等 Cloudflare/人机校验自然通过（实测约 20 秒）
+                if not self._wait_for_challenge(page):
+                    self.logger.debug("人机校验未在等待窗口内通过，仍尝试提取链接")
                 candidates = self._candidate_pdf_urls(context, page, doi)
+                if not candidates:
+                    result["message"] = "落地页未找到可下载的 PDF 链接"
+                    return result
+
                 for url in candidates:
                     if self._download_via_context(context, url, path):
                         result.update(success=True, source_url=url)
                         return result
-                result["message"] = "落地页未找到可下载的 PDF 链接"
+                    # 可能是该路径的独立风控挑战：导航过去过挑战后重试一次
+                    if self._navigate_and_clear_challenge(page, url) and (
+                        self._download_via_context(context, url, path)
+                    ):
+                        result.update(success=True, source_url=url)
+                        return result
+
+                if self._redirected_to_abstract(page):
+                    result["message"] = (
+                        "无订阅权限：PDF 地址被重定向回摘要页"
+                        "（需校园网/VPN 或 CARSI 登录后重试）"
+                    )
+                else:
+                    result["message"] = "落地页未找到可下载的 PDF 链接"
                 return result
             finally:
+                if page is not None:
+                    with contextlib.suppress(Exception):
+                        page.close()
                 if owns_browser:
                     with contextlib.suppress(Exception):  # 清理失败不影响结果
                         if context is not None:
@@ -184,6 +214,44 @@ class BrowserFetcher:
     # ------------------------------------------------------------------
     # 候选链接与下载（private）
     # ------------------------------------------------------------------
+
+    @staticmethod
+    def _challenge_title(title: str) -> bool:
+        """标题是否仍是风控挑战页。"""
+        low = (title or "").lower()
+        return (
+            not title.strip()
+            or "just a moment" in low
+            or "请稍候" in title
+            or "attention required" in low
+        )
+
+    def _navigate_and_clear_challenge(self, page: Any, url: str) -> bool:
+        """导航到 URL 并等待该路径的风控挑战通过（cf_clearance 按路径单独下发）。"""
+        with contextlib.suppress(Exception):  # PDF 响应可能触发下载/导航中断
+            page.goto(url, wait_until="domcontentloaded", timeout=self.timeout * 1000)
+        return self._wait_for_challenge(page, BROWSER_CHALLENGE_WAIT // 2)
+
+    @staticmethod
+    def _redirected_to_abstract(page: Any) -> bool:
+        """PDF 地址被重定向回摘要页 = 无访问权限。"""
+        with contextlib.suppress(Exception):
+            url = page.url or ""
+            return "/doi/abs/" in url or ("/article/" in url and "/pdf" not in url)
+        return False
+
+    def _wait_for_challenge(self, page: Any, wait_seconds: int | None = None) -> bool:
+        """等待挑战页消失；超时返回 False（仍继续尝试取链接）。"""
+        deadline = time.time() + (wait_seconds or BROWSER_CHALLENGE_WAIT)
+        while time.time() < deadline:
+            try:
+                title = page.title()
+            except Exception:  # noqa: BLE001 - 页面导航中读取可能失败
+                title = ""
+            if not self._challenge_title(title):
+                return True
+            page.wait_for_timeout(2000)
+        return False
 
     def _candidate_pdf_urls(self, context: Any, page: Any, doi: str) -> list[str]:
         """汇总候选 PDF 直链：页面标记 → 出版社规则 → DOI 直连。"""

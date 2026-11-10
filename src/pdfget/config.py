@@ -109,6 +109,7 @@ BROWSER_DOWNLOAD_ENABLED = os.environ.get("PDFGET_BROWSER_DOWNLOAD", "") in {
     "True",
 }
 BROWSER_DOWNLOAD_TIMEOUT = 45  # 单篇浏览器取件超时（秒）
+BROWSER_CHALLENGE_WAIT = 30  # Cloudflare/人机校验最长等待（秒）
 # 连接你正在运行的 Chrome（CDP）：设置形如 http://127.0.0.1:9222，
 # 适用于出版社 Cloudflare 拦截自动化浏览器的场景（用真实浏览器会话）
 BROWSER_DOWNLOAD_CDP = os.environ.get("PDFGET_BROWSER_CDP", "")

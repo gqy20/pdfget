@@ -228,6 +228,9 @@ pip install "pdfget[browser]"
 set PDFGET_BROWSER_DOWNLOAD=1
 pdfget -m dois.csv -c doi -d
 
+# 说明：自动化启动会被 Cloudflare 挑战，工具会自动等待其通过（实测约 20 秒）；
+# 若 PDF 地址被重定向回摘要页，说明当前网络无订阅权限（需校园网/VPN 或 CARSI）。
+
 # 方式二（推荐，绕过风控）：先以调试端口启动你自己的 Chrome
 #   chrome.exe --remote-debugging-port=9222
 # 然后让 pdfget 连接它（使用你的真实浏览器指纹与登录态）
