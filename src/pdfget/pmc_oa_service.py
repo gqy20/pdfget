@@ -65,7 +65,7 @@ class PMCOAService:
         response.raise_for_status()
         return response
 
-    def _list_article_files(self, pmcid: str) -> list[str]:
+    def _list_article_files(self, pmcid: str, *, strict: bool = False) -> list[str]:
         """
         列出文章在 PMC Open Data 上的全部文件 key
 
@@ -94,10 +94,16 @@ class PMCOAService:
             try:
                 response = self._fetch_listing(params)
                 root = ET.fromstring(response.text)
+                if strict and root.tag.rsplit("}", 1)[-1] != "ListBucketResult":
+                    raise ValueError("Invalid PMC S3 listing response")
             except requests.RequestException as e:
+                if strict:
+                    raise
                 self.logger.error(f"Error listing files for {pmcid}: {e}")
                 return []
             except ET.ParseError as e:
+                if strict:
+                    raise
                 self.logger.error(f"Error parsing listing XML for {pmcid}: {e}")
                 return []
 
@@ -108,6 +114,8 @@ class PMCOAService:
 
             continuation_token = _find_local_text(root, "NextContinuationToken")
             if not continuation_token:
+                if strict:
+                    raise ValueError("PMC listing truncated without continuation token")
                 self.logger.warning(f"Listing for {pmcid} truncated without token")
                 return keys
 
@@ -125,7 +133,17 @@ class PMCOAService:
         Returns:
             最新版本的 PDF key，无 PDF 返回 None
         """
-        pdf_keys = [key for key in keys if key.lower().endswith(".pdf")]
+        # Supplementary PDFs share the article prefix. Only the canonical
+        # {PMCID}.{version}.pdf is the article itself.
+        pdf_keys = [
+            key
+            for key in keys
+            if key.lower().endswith(".pdf")
+            and (
+                not _VERSION_PATTERN.match(key)
+                or key.rsplit("/", 1)[-1] == key.split("/", 1)[0] + ".pdf"
+            )
+        ]
         if not pdf_keys:
             return None
 

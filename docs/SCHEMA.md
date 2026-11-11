@@ -8,6 +8,8 @@
 - 下载计划：`download_plan.v1`
 - 下载结果：`download_result.v1`
 - 运行报告：`run_summary.v2`
+- PMC 附件清单：`pmc_supplements.v1`（可选，以 `--with-supplements` 启用）
+- DOI 官网附件清单：`supplement_manifest.v1`（同样支持 `--supplements-only`）
 
 ## paper_record.v1
 
@@ -39,6 +41,9 @@
 | `is_downloadable` | bool | 是否可直接进入下载流程 |
 | `matched_by` | string | 记录是通过哪种标识符构造或命中的 |
 | `inPMC` | string | Europe PMC 提供的 PMC 收录标记 |
+| `with_supplements` | bool（可选） | 启用 PMC / DOI 官网附件下载；下载计划与运行报告保留该值用于续跑 |
+| `supplements_only` | bool（可选） | 只下载附件，隐含 with_supplements=true；不查询 OA 正文来源、不下载正文 |
+| `landing_url` | string（可选） | Python 调用可传入已知官网落地页；DOI 身份仍用于校验页面元数据 |
 
 标识符优先级：
 
@@ -132,6 +137,8 @@
 - 缺少可用标识符时标记为 `skipped`，`skip_reason=missing_identifier`
 - 有标识符但缺少 `pmcid`、`arxiv_id` 和 `pdf_url` 的条目标记为 `skipped`，`skip_reason=no_download_route`
 
+启用附件后，DOI 即构成附件发现路由，不因缺少正文 PDF 地址而跳过，策略可为 `supplements`。`--supplements-only` 对 DOI/PMCID 使用该策略；没有 DOI/PMCID 的记录仍尝试既有标识符转换，无法转换时跳过。DOI → PMCID 补全在启用附件时也适用于已经有 PDF URL 的记录。
+
 ## download_result.v1
 
 下载结果 payload 使用 `download_result.v1`。
@@ -164,6 +171,69 @@
 | `pmcid` | string | 关联 PMCID |
 | `doi` | string | 关联 DOI |
 | `arxiv_id` | string | 关联 arXiv ID |
+| `supplements` | object（可选） | `pmc_supplements.v1` 或 `supplement_manifest.v1` 附件清单 |
+| `pdf_requested` | bool（启用附件时） | 是否请求正文；只下载附件时为 false |
+| `pdf_success` | bool（启用附件时） | 正文下载是否成功；未请求正文时为 false |
+| `supplements_only` | bool（启用附件时） | 是否为只下载附件模式 |
+
+普通下载和 `--with-supplements` 中，`download_result.v1` 的 `success` 和顶层成功计数继续表示正文 PDF 下载。附件结果独立位于 `supplements`，因此可能出现正文 `success=true` 而 `supplements.success=false`。只下载附件是通过新增的 `pdf_requested=false` / `supplements_only=true` 显式表达的新模式，该模式的 `success` 表示附件是否成功，`path` 不提供正文路径。运行报告把任一所需任务未完成的论文标记为失败；只下载附件的任务不进入正文科研通求助清单。
+
+## pmc_supplements.v1
+
+每篇文章保存 `supplements/<PMCID>/manifest.json`，同一对象嵌入下载结果的 `supplements` 字段。清单在发现结束以及每个文件处理完成后原子更新。文件保存在 `supplements/<PMCID>/<PMCID.version>/`；本地文件名包含基于 S3 key 的稳定短哈希，原始名称保留在 `filename`。
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `schema` | string | 固定 `pmc_supplements.v1` |
+| `pmcid` | string | 所属文章 |
+| `version` | string | 本次选定的版本前缀，例如 `PMC7446157.1` |
+| `source` | string | `pmc_open_data` |
+| `manifest_path` | string | 清单的绝对路径 |
+| `timestamp` | number | 本次执行时间 |
+| `discovery_status` | string | `success`、`failed` 或 `unavailable`（未在 PMC Open Data 分发） |
+| `success` | bool | 发现成功，且所有附件已保存或为仅记录的外链；确认没有附件时为 true |
+| `retryable` | bool | 是否有临时发现错误、待完成文件或可重试文件失败 |
+| `error` | string | 清单发现/存储阶段错误；单文件错误位于 entries |
+| `stats` | object | `total` 及各文件状态数量 |
+| `entries` | object[] | 逐文件记录；重复引用按文件 key 去重 |
+
+`entries[]` 字段：
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| `id` | string | S3 key，外链则为原始 href |
+| `label` / `caption` | string | XML 中的标签（或元素 ID）与描述 |
+| `filename` | string | 原始文件名 |
+| `key` | string | 同一文章版本下的 S3 key，外链为空 |
+| `source_url` | string | PMC HTTPS 下载 URL 或外部链接 |
+| `md5` | string | PMC 元数据提供的远程 MD5，缺失时为空 |
+| `sha256` | string | 成功保存后计算的本地 SHA-256 |
+| `status` | string | `pending` / `success` / `failed` / `unavailable` / `external` |
+| `path` | string | 预期保存的绝对路径；下载失败时不保证文件存在 |
+| `size` | number | 成功文件的字节数 |
+| `error` | string | 单文件错误 |
+| `retryable` | bool | 是否应自动续跑 |
+| `attempts` | number | 当前清单保留的累计文件请求次数，包含自动退避重试；缓存命中不增加 |
+
+`external` 表示外部数据仓库链接，仅记录不下载；`unavailable` 表示 XML 引用的附件在所选文章版本中未分发。这两类不会进行自动网络重试。404/403 同样不自动续跑；可重新执行原命令或续跑整个计划重新检查。每次执行都重新发现附件，先验证已有文件（远程 MD5 优先，缺失时使用清单中的本地 SHA-256），只补下载未通过验证的文件；流式传输失败从该文件开头重试，不使用字节偏移断点续传。
+
+XML、JSON 元数据与附件固定使用同一版本。版本策略沿用正文下载行为：选择有正文 PDF 的最大版本号，无正文 PDF 时选可用的最大版本号。这是处理顺序策略，不保证为正式出版版。若版本变化，使用新的版本目录，旧版文件保留。`--dry-run` 只保存 `paper.with_supplements=true` 的意图，不枚举实际文件。
+
+## supplement_manifest.v1
+
+DOI 官网来源沿用上述逐文件结构和统计字段，使用独立 schema。路径为 `supplements/doi_<规范化DOI的SHA256前24位>/manifest.json`，文件直接位于该目录；原有 PMC schema 和目录继续保留。
+
+与 PMC 清单的区别：
+
+- `doi` 保存规范化 DOI，`pmcid` 与 `version` 为空；不虚构出版社文章版本号。
+- `landing_url` 保存最终官网页；`source` 为 `publisher`、`springer_nature`、`elsevier`、`wiley` 或 `acs`。
+- `entries[].id` 是去除已知临时签名参数的文件 URL，`key` 为空，`source_url` 保留实际签名参数；`referer` 保留发现该文件的来源页。
+- `md5` 暂为空，使用本地 SHA-256 验证缓存完整性，不推断同 URL 远端内容是否更新。已有文件损坏或缺失时重新下载该文件。
+- `discovery_status` 还支持 `unrecognized`（无法确认附件清单，默认不自动重试）和 `needs_login`（恢复登录/验证后可续跑）。只有官网明确说明无附件时，空清单才标记成功。
+- 非直接文件的外部数据仓库链接记录为 `external`，未接入仓库文件枚举。无法继续解析的同站附件页或 XML 页记录为 `unavailable`；暂时请求失败则记录可重试的 `failed`。
+- 403/401 出版社文件响应保留续跑资格；PMC 仍沿用此前的非自动重试规则。文件请求携带来源页 Referer；开启浏览器通道时，可通过同一浏览器会话补读页面和取文件，但不保证能够通过全部站点风控。
+
+发现顺序：DOI 重定向（失败时尝试 Crossref 注册官网 URL）→ 官网 HTML/元数据/JSON-LD/JATS → 最多 3 个同站显式关联的附件/XML 页面 → 可选浏览器渲染。链接合并去重，不推测附件数量或拼接猜测下载地址。正文任务与附件任务独立，`--resume` 从论文记录恢复附件模式。
 
 ## run_summary.v2
 
@@ -216,6 +286,7 @@
 |------|------|
 | `resolve_identifier` | 输入记录缺少可下载标识符或 URL |
 | `download_pdf` | 下载请求失败、超时或所有下载源失败 |
+| `download_supplements` | 正文成功，但附件发现、保存或部分文件下载未完成 |
 | `validate_response` | 下载响应不是 PDF 等内容校验失败 |
 | `save_file` | PDF 文件保存失败或响应体为空 |
 | `worker_error` | 并发 worker 执行时捕获到未预期异常 |
@@ -234,6 +305,7 @@
 | `worker_error` | 并发任务执行异常 |
 | `plan_skip` | 下载计划阶段跳过，例如重复或无下载路径 |
 | `unknown` | 无法明确归类的失败 |
+| `supplements` | 附件发现、存储或单文件下载未完成，明细见 `result.supplements` |
 
 `stats` 常见聚合字段：
 
@@ -247,6 +319,7 @@
 | `by_source` | 按最终下载来源汇总 |
 | `attempts_by_source` | 按下载尝试来源汇总成功和失败次数 |
 | `retryable_failures` | 默认可由 `--resume` 重试的失败条目数 |
+| `supplements` | 启用附件时存在：逐状态累计 `total/pending/success/failed/unavailable/external`，以及 `discovery_failed` 篇数 |
 
 `--resume` 行为：
 

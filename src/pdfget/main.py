@@ -162,6 +162,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("-d", action="store_true", help="下载 PDF")
     parser.add_argument(
+        "--with-supplements",
+        action="store_true",
+        help="同时下载 PMC 或 DOI 官网补充附件，保存逐文件清单并支持失败续跑",
+    )
+    parser.add_argument(
+        "--supplements-only",
+        action="store_true",
+        help="只发现并下载补充附件，不下载正文 PDF（支持 DOI / PMCID）",
+    )
+    parser.add_argument(
         "-t", metavar="N", type=int, default=3, help="并发线程数（默认: 3）"
     )
     parser.add_argument("-v", action="store_true", help="详细输出")

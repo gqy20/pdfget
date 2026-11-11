@@ -21,6 +21,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import requests
+
 from .config import (
     BROWSER_BYPASS_PROXY,
     BROWSER_CHALLENGE_WAIT,
@@ -341,6 +343,42 @@ class BrowserFetcher:
     # 浏览器会话（线程级复用）
     # ------------------------------------------------------------------
 
+    def read_page(self, url: str) -> dict[str, str]:
+        """Render a publisher page using the existing persistent browser session."""
+        factory = _load_sync_playwright()
+        if factory is None:
+            raise BrowserUnavailable("未安装 playwright，请安装 pdfget[browser]")
+        context = self._ensure_context(factory)
+        page = context.new_page()
+        try:
+            _throttle_publisher(url, self.logger)
+            page.goto(url, wait_until="domcontentloaded", timeout=self.timeout * 1000)
+            if not self._wait_for_challenge(page):
+                raise BrowserUnavailable("请先在浏览器中完成出版社验证后续跑")
+            return {"html": page.content(), "url": page.url}
+        except BrowserUnavailable:
+            raise
+        except Exception as exc:
+            raise BrowserUnavailable(f"无法读取出版社页面: {exc}") from exc
+        finally:
+            page.close()
+
+    def read_resource(self, url: str, referer: str = "") -> Any:
+        """Retrieve an attachment with browser cookies; caller closes the response."""
+        factory = _load_sync_playwright()
+        if factory is None:
+            raise BrowserUnavailable("未安装 playwright，请安装 pdfget[browser]")
+        context = self._ensure_context(factory)
+        try:
+            response = context.request.get(
+                url,
+                headers={"Referer": referer} if referer else {},
+                timeout=self.timeout * 1000,
+            )
+            return _BrowserResource(response)
+        except Exception as exc:
+            raise BrowserUnavailable(f"浏览器附件取件失败: {exc}") from exc
+
     def _ensure_context(self, factory: Any) -> Any:
         """返回当前线程复用的浏览器上下文（首次使用时启动）。"""
         state = _thread_session
@@ -548,6 +586,40 @@ class BrowserFetcher:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(body)
         return True
+
+
+class _BrowserResource:
+    """Requests-like response adapter for a Playwright API response."""
+
+    def __init__(self, response: Any):
+        self.response = response
+        self.status_code = response.status
+        self.headers = requests.structures.CaseInsensitiveDict(response.headers)
+
+    def __enter__(self) -> _BrowserResource:
+        return self
+
+    def __exit__(self, *args: Any) -> None:
+        self.close()
+
+    def close(self) -> None:
+        self.response.dispose()
+
+    def raise_for_status(self) -> None:
+        if self.status_code >= 400:
+            response = requests.Response()
+            response.status_code = self.status_code
+            raise requests.HTTPError(
+                f"Browser attachment HTTP {self.status_code}", response=response
+            )
+
+    def iter_content(self, chunk_size: int) -> Any:
+        try:
+            data = self.response.body()
+        except Exception as exc:
+            raise requests.ConnectionError(f"浏览器附件传输中断: {exc}") from exc
+        for offset in range(0, len(data), chunk_size):
+            yield data[offset : offset + chunk_size]
 
 
 def _load_sync_playwright() -> Callable[[], Any] | None:

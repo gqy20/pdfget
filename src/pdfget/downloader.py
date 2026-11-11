@@ -18,6 +18,8 @@ from .config import BROWSER_DOWNLOAD_ENABLED, ZOT_INDEX_ENABLED
 from .logger import get_logger
 from .paper_schema import normalize_paper_record
 from .pmc_oa_service import PMCOAService
+from .pmc_supplements import PMCSupplementDownloader
+from .publisher_supplements import PublisherSupplementDownloader
 from .retry import retry_with_backoff
 from .storage import LocalPDFStore
 
@@ -67,6 +69,67 @@ class PDFDownloader:
     # ------------------------------------------------------------------
 
     def download_paper(self, paper: dict[str, Any]) -> dict[str, Any]:
+        """Download requested PDF and/or PMC/publisher supplementary files.
+
+        ``success`` describes the PDF. Supplementary discovery and each file
+        have independent results under ``supplements``, including on PDF failure.
+        In supplements-only mode, ``success`` describes the attachments and
+        ``pdf_requested`` / ``pdf_success`` are both false.
+        """
+        record = normalize_paper_record(paper, str(paper.get("source") or ""))
+        only = bool(record.get("supplements_only"))
+        with_supplements = bool(record.get("with_supplements") or only)
+        if record["pmcid"]:
+            record["pmcid"] = self._normalize_pmcid(record["pmcid"])
+        if only:
+            result = self._build_result(
+                success=False,
+                stage="download_supplements",
+                source="supplements",
+                attempts=[],
+            )
+        elif with_supplements and self.store.has(record):
+            result = self._build_result(
+                success=True,
+                stage="cache_hit",
+                source="cache",
+                path=str(self.store.path_for(record)),
+                skipped_existing=True,
+                attempts=[{"source": "cache", "success": True, "stage": "cache_hit"}],
+            )
+        else:
+            result = self._download_pdf(record)
+        if with_supplements:
+            result["pmcid"] = record["pmcid"]
+            result["doi"] = record["doi"]
+            result["pdf_requested"] = not only
+            result["pdf_success"] = bool(result["success"])
+            result["supplements_only"] = only
+            if record["pmcid"]:
+                manifest = PMCSupplementDownloader(self.pmc_oa_service).download(
+                    record["pmcid"]
+                )
+            elif record["doi"]:
+                manifest = PublisherSupplementDownloader(
+                    self.store.output_dir,
+                    self.session,
+                    landing_url=record.get("landing_url", ""),
+                ).download(record["doi"])
+            else:
+                # Unsupported identifiers still produce an explicit component error.
+                result.update(
+                    success=False,
+                    error="附件下载需要 DOI 或 PMCID",
+                    stage="resolve_identifier",
+                )
+                return result
+            result["supplements"] = manifest
+            if only:
+                result["success"] = manifest["success"]
+                result["error"] = manifest["error"]
+        return result
+
+    def _download_pdf(self, paper: dict[str, Any]) -> dict[str, Any]:
         """Try each configured source in priority order; return the first success.
 
         ``paper`` is any dict with at least one of ``pmcid``, ``doi``,

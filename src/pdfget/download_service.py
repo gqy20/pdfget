@@ -13,7 +13,7 @@ from __future__ import annotations
 from typing import Any, Protocol, cast
 
 from .config import DOWNLOAD_BASE_DELAY
-from .download_plan import ready_papers
+from .download_plan import build_download_plan, ready_papers
 from .input_planner import build_download_plan_from_unified_input
 from .protocols import UnifiedInputContext
 from .schemas import DownloadResult
@@ -50,6 +50,8 @@ def execute_download_plan(
     base_delay: float | None = None,
     source_priority: list[str] | None = None,
     download_manager_cls: DownloadManagerFactory | None = None,
+    with_supplements: bool = False,
+    supplements_only: bool = False,
 ) -> list[DownloadResult]:
     """Drive ``UnifiedDownloadManager`` against an already-built plan.
 
@@ -57,6 +59,15 @@ def execute_download_plan(
     configured manager, and return its results. Does not write files or
     emit reports — those concerns belong to the CLI layer.
     """
+    if with_supplements or supplements_only:
+        plan = dict(
+            build_download_plan(
+                [entry["paper"] for entry in plan["entries"]],
+                source=plan.get("source", "unknown"),
+                with_supplements=with_supplements,
+                supplements_only=supplements_only,
+            )
+        )
     papers = ready_papers(plan)
     if not papers:
         fetcher.logger.warning("没有找到可下载的标识符")
@@ -91,6 +102,8 @@ def download_from_unified_input(
     base_delay: float | None = None,
     source_priority: list[str] | None = None,
     download_manager_cls: DownloadManagerFactory | None = None,
+    with_supplements: bool = False,
+    supplements_only: bool = False,
 ) -> list[DownloadResult]:
     """Build a plan from unified input and execute it.
 
@@ -105,6 +118,8 @@ def download_from_unified_input(
         resolver=fetcher,
         oa_resolver=getattr(fetcher, "oa_resolver", None),
         logger=fetcher.logger,
+        with_supplements=with_supplements,
+        supplements_only=supplements_only,
     )
     return execute_download_plan(
         plan,
@@ -113,4 +128,6 @@ def download_from_unified_input(
         base_delay=base_delay,
         source_priority=source_priority,
         download_manager_cls=download_manager_cls,
+        with_supplements=with_supplements,
+        supplements_only=supplements_only,
     )

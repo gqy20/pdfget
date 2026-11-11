@@ -40,6 +40,12 @@ def _result_paper(result: DownloadResult) -> PaperRecord:
             "pdf_url": result.get("pdf_url") or result.get("source_url") or "",
             "title": result.get("title") or "",
             "source": result.get("source") or "download_result",
+            **({"with_supplements": True} if result.get("supplements") else {}),
+            **(
+                {"supplements_only": True}
+                if result.get("pdf_requested") is False
+                else {}
+            ),
         },
         str(result.get("source") or "download_result"),
     )
@@ -64,16 +70,33 @@ def _build_download_entry(
     failure_category, retryable, retry_reason, retry_advice = diagnose_failure(
         result, paper
     )
+    supplements = result.get("supplements")
+    incomplete_supplements = bool(supplements and not supplements["success"])
+    report_paper: dict[str, Any] = dict(paper)
+    if supplements:
+        report_paper["with_supplements"] = True
+        if result.get("pdf_requested") is False:
+            report_paper["supplements_only"] = True
+    supplement_error = ""
+    if incomplete_supplements and supplements:
+        supplement_error = (
+            supplements["error"]
+            or "Supplementary files incomplete; see supplements.entries"
+        )
     return {
         "index": index,
-        "status": "success" if success else "failed",
-        "stage": result.get("stage") or "",
+        "status": "success" if success and not incomplete_supplements else "failed",
+        "stage": (
+            "download_supplements"
+            if success and incomplete_supplements
+            else result.get("stage") or ""
+        ),
         "identifier": identifier,
         "identifier_type": identifier_type,
-        "paper": paper,
+        "paper": report_paper,
         "result": result,
         "path": result.get("path") or "",
-        "error": result.get("error") or "",
+        "error": result.get("error") or supplement_error,
         "retryable": retryable,
         "retry_reason": retry_reason,
         "failure_category": failure_category,
@@ -156,6 +179,22 @@ def diagnose_failure(
     paper: dict[str, Any] | PaperRecord,
 ) -> tuple[str, bool, str, str]:
     """Classify a failed result and return category, retry flag, reason, and advice."""
+    supplements = result.get("supplements")
+    if (
+        supplements
+        and not supplements["success"]
+        and (
+            result.get("success")
+            or supplements["retryable"]
+            or result.get("pdf_requested") is False
+        )
+    ):
+        return (
+            "supplements",
+            supplements["retryable"],
+            "supplements",
+            "附件未完成；续跑会校验已有文件并补下载失败或缺失附件，外链和未提供文件见清单。",
+        )
     if result.get("success"):
         return "", False, "", ""
     if result.get("needs_verification"):
@@ -278,7 +317,7 @@ def build_run_stats(entries: list[RunSummaryEntry]) -> dict[str, Any]:
             else:
                 bucket["failed"] += 1
 
-    return {
+    stats: dict[str, Any] = {
         "by_status": by_status,
         "by_stage": by_stage,
         "by_retry_reason": by_retry_reason,
@@ -288,6 +327,25 @@ def build_run_stats(entries: list[RunSummaryEntry]) -> dict[str, Any]:
         "attempts_by_source": attempts_by_source,
         "retryable_failures": retryable_failures,
     }
+    manifests = [
+        e["result"]["supplements"] for e in entries if "supplements" in e["result"]
+    ]
+    if manifests:
+        stats["supplements"] = {
+            name: sum(m["stats"].get(name, 0) for m in manifests)
+            for name in (
+                "total",
+                "pending",
+                "success",
+                "failed",
+                "unavailable",
+                "external",
+            )
+        }
+        stats["supplements"]["discovery_failed"] = sum(
+            m["discovery_status"] != "success" for m in manifests
+        )
+    return stats
 
 
 def build_run_summary(

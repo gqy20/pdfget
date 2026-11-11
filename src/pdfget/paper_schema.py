@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any, TypedDict, cast
+from typing import Any, NotRequired, TypedDict, cast
 
 
 class PaperRecord(TypedDict):
@@ -31,6 +31,9 @@ class PaperRecord(TypedDict):
     is_downloadable: bool
     matched_by: str
     inPMC: str
+    with_supplements: NotRequired[bool]
+    supplements_only: NotRequired[bool]
+    landing_url: NotRequired[str]
 
 
 def _normalize_authors(value: Any) -> list[str]:
@@ -69,6 +72,10 @@ def compute_download_fields(record: dict[str, Any]) -> tuple[bool, str]:
         return True, ""
     if record.get("arxiv_id"):
         return True, f"https://arxiv.org/pdf/{record['arxiv_id']}.pdf"
+    if record.get("doi") and (
+        record.get("with_supplements") or record.get("supplements_only")
+    ):
+        return True, ""
     return False, ""
 
 
@@ -112,6 +119,13 @@ def normalize_paper_record(
         "inPMC": str(paper.get("inPMC") or ""),
     }
 
+    for option in ("with_supplements", "supplements_only"):
+        if option in paper:
+            base[option] = bool(paper[option])
+    if base.get("supplements_only"):
+        base["with_supplements"] = True
+    if paper.get("landing_url"):
+        base["landing_url"] = str(paper["landing_url"])
     identifier, identifier_type = build_identifier(base)
     is_downloadable, download_url = compute_download_fields(base)
 
@@ -127,5 +141,7 @@ def normalize_paper_record(
     base["identifier_type"] = identifier_type
     base["is_downloadable"] = is_downloadable
     base["download_url"] = download_url
+    if "with_supplements" in paper:
+        base["with_supplements"] = bool(paper["with_supplements"])
 
     return cast(PaperRecord, base)

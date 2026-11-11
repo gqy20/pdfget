@@ -11,7 +11,9 @@ from typing import Any, Literal, TypedDict, cast
 from .paper_schema import PaperRecord, normalize_paper_record
 from .protocols import IdentifierResolver, OAPdfResolver
 
-DownloadStrategy = Literal["local", "pmc", "arxiv", "direct_pdf", "browser"]
+DownloadStrategy = Literal[
+    "local", "pmc", "arxiv", "direct_pdf", "browser", "supplements"
+]
 PlanStatus = Literal["ready", "skipped"]
 SkipReason = Literal[
     "",
@@ -59,6 +61,8 @@ def choose_download_strategy(
     has_local_copy: bool = False,
 ) -> DownloadStrategy | None:
     """Return the preferred download strategy for a normalized paper record."""
+    if paper.get("supplements_only"):
+        return "supplements" if paper["doi"] or paper["pmcid"] else None
     if has_local_copy and paper["doi"]:
         return "local"
     if paper["pmcid"]:
@@ -70,6 +74,8 @@ def choose_download_strategy(
     # 浏览器通道：有 DOI 即可尝试机构订阅取件（opt-in）
     if browser_fallback and paper["doi"]:
         return "browser"
+    if paper.get("with_supplements") and paper["doi"]:
+        return "supplements"
     return None
 
 
@@ -104,7 +110,9 @@ def _resolve_download_record(
     doi_to_oa: Mapping[str, tuple[str, str]],
 ) -> tuple[PaperRecord, str, str]:
     """Add resolved download identifiers to a paper record when possible."""
-    if paper["pmcid"] or paper["arxiv_id"] or paper["pdf_url"]:
+    if paper["pmcid"]:
+        return paper, "", ""
+    if not paper.get("with_supplements") and (paper["arxiv_id"] or paper["pdf_url"]):
         return paper, "", ""
 
     if paper["pmid"] and paper["pmid"] in pmid_to_pmcid:
@@ -121,6 +129,8 @@ def _resolve_download_record(
             paper["doi"],
         )
 
+    if paper["arxiv_id"] or paper["pdf_url"]:
+        return paper, "", ""
     oa_resolution = doi_to_oa.get(paper["doi"]) if paper["doi"] else None
     if oa_resolution:
         pdf_url, provider = oa_resolution
@@ -141,21 +151,30 @@ def build_download_plan(
     oa_resolver: OAPdfResolver | None = None,
     browser_fallback: bool = False,
     local_index: Any = None,
+    with_supplements: bool = False,
+    supplements_only: bool = False,
 ) -> DownloadPlan:
     """Build a download plan from normalized or raw paper dictionaries."""
+    options = {"with_supplements": True} if with_supplements or supplements_only else {}
+    if supplements_only:
+        options["supplements_only"] = True
     normalized_papers = [
-        normalize_paper_record(paper, str(paper.get("source") or source))
+        normalize_paper_record({**paper, **options}, str(paper.get("source") or source))
         for paper in papers
     ]
     pmids_to_resolve = [
         paper["pmid"]
         for paper in normalized_papers
-        if paper["pmid"] and not choose_download_strategy(paper)
+        if paper["pmid"]
+        and not paper["pmcid"]
+        and (paper.get("with_supplements") or not choose_download_strategy(paper))
     ]
     dois_to_resolve = [
         paper["doi"]
         for paper in normalized_papers
-        if paper["doi"] and not choose_download_strategy(paper)
+        if paper["doi"]
+        and not paper["pmcid"]
+        and (paper.get("with_supplements") or not choose_download_strategy(paper))
     ]
     pmid_to_pmcid = resolver.resolve_pmids(pmids_to_resolve) if resolver else {}
     doi_to_pmcid = resolver.resolve_dois(dois_to_resolve) if resolver else {}
@@ -166,7 +185,8 @@ def build_download_plan(
         paper["doi"]
         for paper in normalized_papers
         if paper["doi"]
-        and not choose_download_strategy(paper)
+        and not paper.get("supplements_only")
+        and not (paper["pmcid"] or paper["arxiv_id"] or paper["pdf_url"])
         and paper["doi"] not in doi_to_pmcid
     ]
     doi_to_oa = (
@@ -187,6 +207,7 @@ def build_download_plan(
             browser_fallback=browser_fallback,
             has_local_copy=bool(
                 local_index is not None
+                and not normalized.get("supplements_only")
                 and normalized["doi"]
                 and local_index.has(normalized["doi"])
             ),

@@ -349,7 +349,46 @@ pdfget -m "2401.01234,2301.12345" -d
 pdfget -m pmcids.csv -d --delay 0.5
 ```
 
-### 失败续跑
+### PMC / DOI 官网补充附件下载
+
+使用 `--with-supplements` 同时获取文献的补充材料，或使用 `--supplements-only` 只下载附件。支持每篇多个 PDF、Excel、CSV、ZIP、视频等文件：
+
+```bash
+uv run pdfget -m "PMC7446157,PMC10009416" --with-supplements -o data/pdfs
+uv run pdfget -s "cancer AND pubmed pmc[sb]" -l 20 -d --with-supplements
+
+# 只有 DOI 也能只下载附件；不要求正文有开放获取地址
+uv run pdfget -m "10.1038/s41586-024-07553-3" --supplements-only -o data/supplements
+uv run pdfget -m "PMC7446157" --supplements-only -o data/supplements
+
+# 从报告重试；会保留附件开关并校验已下载文件，只补下载失败、缺失或损坏项
+uv run pdfget --resume data/pdfs/run_summary.json -o data/pdfs
+```
+
+正文 PDF 保持原有路径；每篇文献另存 `supplements/<PMCID>/manifest.json`，附件位于同目录的文章版本子目录中。清单包含原始文件名、标签、描述、来源 URL、校验值、实际保存路径、状态、错误、是否可重试和累计下载尝试次数。保存文件名附带稳定短哈希，避免同名文件相互覆盖。
+
+没有 PMCID 时，使用 `supplements/doi_<DOI的SHA256前24位>/manifest.json` 保存通用 `supplement_manifest.v1` 清单和附件；完整 DOI、最终官网页及文件 URL 均保留在清单中。原有 PMC 路径和 `pmc_supplements.v1` 格式继续兼容。DOI 会先尝试补全 PMCID；启用附件时，即使已有正文 PDF URL 也会尝试补全。只下载附件时不查询 OA 正文来源。
+
+附件从 PMC 官方 Open Data 获取，依据文章 XML 的 `supplementary-material` / `inline-supplementary-material` 引用识别，不会把目录中的正文插图全部下载。XML、元数据和附件使用同一版本；版本选择沿用正文下载策略，优先选择有正文 PDF 的最大版本号，不代表“正式出版版优先”。外部数据仓库链接只记录为 `external`，PMC 未分发的引用文件标记为 `unavailable`。
+
+DOI 官网发现通过 DOI 重定向进入出版社；重定向请求失败时，尝试 Crossref 注册的出版社 URL。读取补充材料区、补充文件元数据、JSON-LD 和 JATS 引用，并最多跟进 3 个同站明确关联的附件/XML 页面；不会猜测文件地址。识别规则包含 Springer Nature、ScienceDirect、Wiley、ACS 的常见附件路径，但不保证这些平台的所有页面版本或全部出版商都能解析。需要动态页面或已有登录态时，可开启现有 `PDFGET_BROWSER_DOWNLOAD=1` 浏览器通道；浏览器附件取件使用同一会话的 request 通道，仍可能被站点风控拒绝。纯 HTTP 下载按流处理，浏览器响应体由 Playwright 缓冲。
+
+官网明确说明没有补充材料时可返回空清单成功；无法识别时记为 `unrecognized`，需要登录或验证时记为 `needs_login`，网络异常记为 `failed`。外部仓库页面只记录链接，暂未接数据仓库文件枚举或出版社专用 API。网页页面结构尚不支持时，可查看清单中的来源页人工核对。
+
+文件先写入临时文件，验证长度及官方 MD5（如有）后原子保存，并记录本地 SHA-256。每项完成后更新清单；瞬时网络错误自动退避重试。`--resume run_summary.json` 会重试正文或附件存在可重试错误的论文，并保留只下载附件的模式；404、PMC 无分发权限及外链不会被自动反复请求。出版社登录/验证错误保留续跑资格，可恢复浏览器登录态后再执行。若想重新检查全部文献，可续跑 `download_plan.json` 或重新执行原命令。续跑需使用同一输出目录才能复用已有文件；更换目录会重新下载。远端没有校验值时，SHA-256 只检查本地完整性，不检测同 URL 的远端内容更新。`--dry-run` 仅记录下载意图，不访问附件接口或枚举附件。
+
+普通下载或 `--with-supplements` 模式中，结果 `success` / `path` 仍表示正文 PDF，`supplements` 独立记录附件结果。`--supplements-only` 中 `success` 表示附件结果，`pdf_requested=false`、`pdf_success=false`，不会下载或报告正文路径。运行报告在任一所需下载未完成时将论文记为失败，并通过 `stats.supplements` 给出附件统计。正文成功而附件失败，或只下载附件的任务，均不会被导出到正文科研通求助列表。
+
+Python API 同样支持：
+
+```python
+results = download_from_unified_input(fetcher, "PMC7446157", with_supplements=True)
+# 或 execute_download_plan(plan, fetcher=fetcher, with_supplements=True)
+results = download_from_unified_input(fetcher, "10.1038/s41586-024-07553-3", supplements_only=True)
+# 只生成附件计划：build_download_plan_from_unified_input(..., supplements_only=True)
+```
+
+### 失败续跑（正文与附件）
 
 每次下载都会在输出目录生成 `download_plan.json`、`run_summary.json` 和带时间戳的归档副本。报告包含每条记录的输入、下载结果、错误信息、失败分类、重试建议、每个下载来源的尝试明细和可重试的论文记录。
 `run_summary.json` 同时包含下载计划中被跳过的记录，例如重复项、缺少下载路由或无法解析的标识符，并提供按状态、阶段、失败分类、跳过原因、重试原因和下载来源汇总的 `stats`。`--resume` 可以接收 `run_summary.json` 或 `download_plan.json`；前者默认只重试报告中标记为可重试的失败项，后者会按计划继续执行并依赖已有文件检查跳过已完成 PDF。

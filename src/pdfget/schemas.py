@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any, Literal, NotRequired, TypedDict
 
 from .paper_schema import PaperRecord
+from .supplements import SupplementManifest
 
 
 class SearchPayload(TypedDict):
@@ -36,6 +37,10 @@ class DownloadResult(TypedDict, total=False):
     content_length: int
     skipped_existing: bool
     attempts: list[dict[str, Any]]
+    supplements: SupplementManifest
+    pdf_requested: bool
+    pdf_success: bool
+    supplements_only: bool
 
 
 class DownloadPayload(TypedDict):

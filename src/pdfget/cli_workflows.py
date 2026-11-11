@@ -146,6 +146,19 @@ def log_download_stats(logger: Logger, results: list[DownloadResult]) -> dict[st
     logger.info(f"   成功: {success_count}")
     logger.info(f"   PDF: {pdf_count}")
     logger.info(f"   失败: {len(results) - success_count}")
+    manifests = [r["supplements"] for r in results if "supplements" in r]
+    if manifests:
+        totals = {
+            name: sum(m["stats"].get(name, 0) for m in manifests)
+            for name in ("total", "success", "failed", "unavailable", "external")
+        }
+        logger.info(
+            f"   补充附件: 总计 {totals['total']}，成功 {totals['success']}，"
+            f"失败 {totals['failed']}，未提供 {totals['unavailable']}，外链 {totals['external']}"
+        )
+        discovery_failures = sum(m["discovery_status"] != "success" for m in manifests)
+        if discovery_failures:
+            logger.info(f"   附件发现未完成: {discovery_failures} 篇（详情见运行报告）")
 
     return {
         "total": len(results),
@@ -227,6 +240,25 @@ def emit_download_plan(logger: Logger, plan: DownloadPlan, output_dir: str) -> P
     plan_file = save_download_plan(output_dir, plan)
     logger.info(f"\n下载计划已保存到: {plan_file}")
     return plan_file
+
+
+def _enable_supplements(plan: DownloadPlan, args: CommonWorkflowArgs) -> None:
+    """Persist the opt-in on paper records so plan/report resume retains it."""
+    if getattr(args, "with_supplements", False) or getattr(
+        args, "supplements_only", False
+    ):
+        for entry in plan["entries"]:
+            entry["paper"]["with_supplements"] = True
+            if getattr(args, "supplements_only", False):
+                entry["paper"]["supplements_only"] = True
+
+
+def _supplement_options(args: CommonWorkflowArgs) -> dict[str, bool]:
+    return {
+        name: True
+        for name in ("with_supplements", "supplements_only")
+        if getattr(args, name, False)
+    }
 
 
 def get_primary_identifier_display(paper: dict[str, Any]) -> tuple[str, str]:
@@ -355,13 +387,15 @@ def emit_failed_dois(
     """
     dois: list[str] = []
     for result in results:
-        if result.get("success"):
+        if result.get("success") or result.get("pdf_requested") is False:
             continue
         doi = str(result.get("doi") or "").strip()
         if doi and doi not in dois:
             dois.append(doi)
     for entry in plan_entries or []:
         if entry.get("status") != "skipped":
+            continue
+        if (entry.get("paper") or {}).get("supplements_only"):
             continue
         if entry.get("skip_reason") != "unresolved_identifier":
             continue
@@ -490,7 +524,7 @@ def run_search_workflow(
     """Run search mode, optionally followed by download."""
     logger.info(f"\n搜索文献: {args.s} (数据源: {args.S})")
 
-    if args.d:
+    if args.d or getattr(args, "supplements_only", False):
         fetch_pmcid = args.S == "pubmed"
         papers = fetcher.search_papers(
             args.s, limit=args.l, source=args.S, fetch_pmcid=fetch_pmcid
@@ -516,7 +550,9 @@ def run_search_workflow(
             oa_resolver=getattr(fetcher, "oa_resolver", None),
             browser_fallback=BROWSER_DOWNLOAD_ENABLED,
             local_index=_zot_index_or_none(),
+            **_supplement_options(args),
         )
+        _enable_supplements(plan, args)
         log_download_plan(logger, plan)
         plan_file = emit_download_plan(logger, plan, args.o)
         downloadable_papers = ready_papers(plan)
@@ -601,7 +637,9 @@ def run_unified_input_workflow(
         oa_resolver=getattr(fetcher, "oa_resolver", None),
         local_index=_zot_index_or_none(),
         logger=logger,
+        **_supplement_options(args),
     )
+    _enable_supplements(plan, args)
     log_download_plan(logger, plan)
     plan_file = emit_download_plan(logger, plan, args.o)
     if args.dry_run:
@@ -651,6 +689,16 @@ def run_resume_workflow(
     """Retry failed items from a run summary."""
     logger.info(f"\n重试失败下载: {args.resume}")
     plan, resume_source = load_resume_plan_or_papers(args.resume, fetcher=fetcher)
+    if _supplement_options(args):
+        plan = build_download_plan(
+            [dict(entry["paper"]) for entry in plan["entries"]],
+            source="resume",
+            resolver=fetcher,
+            oa_resolver=getattr(fetcher, "oa_resolver", None),
+            browser_fallback=BROWSER_DOWNLOAD_ENABLED,
+            **_supplement_options(args),
+        )
+    _enable_supplements(plan, args)
     log_download_plan(logger, plan)
     plan_file = emit_download_plan(logger, plan, args.o)
     if args.dry_run:
