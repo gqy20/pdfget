@@ -16,6 +16,7 @@ import contextlib
 import json
 import os
 import re
+import tempfile
 import time
 from datetime import datetime, timedelta
 from html import unescape
@@ -38,7 +39,13 @@ STATE_SCHEMA = "ablesci_state.v1"
 CREDENTIALS_FILENAME = "ablesci.json"
 
 # 求助进行中的状态集合（这些单子还需要继续跟踪）
-ACTIVE_STATUSES = ("submitted", "file_uploaded", "completed")
+ACTIVE_STATUSES = (
+    "submitted",
+    "file_uploaded",
+    "completed",
+    "partial",
+    "awaiting_acceptance",
+)
 
 # 登录页路径片段：详情/列表请求被重定向到它即会话过期
 _LOGIN_MARK = "/site/login"
@@ -144,7 +151,18 @@ def save_state(output_dir: str | Path, state: dict[str, Any]) -> Path:
     state.setdefault("point_log", [])
     state["updated_at"] = datetime.now().isoformat(timespec="seconds")
     path = _state_path(output_dir)
-    path.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent, suffix=".tmp", delete=False
+        ) as stream:
+            temporary = Path(stream.name)
+            json.dump(state, stream, ensure_ascii=False, indent=2)
+        temporary.replace(path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
     return path
 
 
@@ -320,7 +338,14 @@ class AbleSciClient:
     # -- 发布求助 ------------------------------------------------------------
 
     def create_assist(
-        self, doi: str, title: str, *, url: str = "", point: int = 10
+        self,
+        doi: str,
+        title: str,
+        *,
+        url: str = "",
+        point: int = 10,
+        request_kind: str = "paper",
+        note: str = "",
     ) -> dict[str, Any]:
         """发布一条文献求助；防御式解析 JSON 与 302 两种响应形态。"""
         result: dict[str, Any] = {
@@ -329,6 +354,11 @@ class AbleSciClient:
             "detail_url": "",
             "message": "",
         }
+        if request_kind not in {"paper", "supplements"}:
+            raise ValueError("request_kind must be paper or supplements")
+        if request_kind == "supplements" and (not url.strip() or not note.strip()):
+            result["message"] = "附件求助需要官网链接和具体附件说明"
+            return result
         csrf = self._ensure_csrf()
         if not csrf:
             result["message"] = "无法获取表单令牌（页面结构可能已变化）"
@@ -342,9 +372,9 @@ class AbleSciClient:
             "Assist[url]": url,
             "Assist[type]": "1",  # 期刊论文
             "Assist[point]": str(point),
-            "Assist[note]": "",
+            "Assist[note]": note,
             "Assist[remark]": "",
-            "Assist[suppl]": "0",  # 只需要正文
+            "Assist[suppl]": "1" if request_kind == "supplements" else "0",
             "Assist[close_at]": (datetime.now() + timedelta(days=5)).strftime(
                 "%Y-%m-%d %H:%M:%S"
             ),
@@ -358,6 +388,7 @@ class AbleSciClient:
             )
         except requests.RequestException as exc:
             result["message"] = f"网络错误: {exc}"
+            result["submission_uncertain"] = True
             return result
 
         # 形态一：302 重定向到详情页
@@ -385,7 +416,7 @@ class AbleSciClient:
         if isinstance(payload, dict):
             if payload.get("code") == 0:
                 assist_id = self._extract_id_from_payload(payload)
-                if not assist_id:
+                if not assist_id and request_kind == "paper":
                     # 真实响应可能不带单号：从“我的求助”列表按标题兜底匹配
                     assist_id = self._lookup_assist_id_by_title(title)
                 result.update(
@@ -411,6 +442,7 @@ class AbleSciClient:
             result["message"] = "登录已过期，请重新运行 pdfget --ablesci-login"
             return result
         if response.status_code == 200:
+            result["submission_uncertain"] = True
             result["message"] = (
                 "提交返回了未知页面结构（站点可能已改版）。"
                 f"请手动发布: {MANUAL_CREATE_URL}"
@@ -447,6 +479,10 @@ class AbleSciClient:
 
         html = response.text
         text = re.sub(r"<[^>]+>", " ", html)
+        from .ablesci_files import parse_delivery_files, parse_request_kind
+
+        status["files"] = parse_delivery_files(html)
+        status["request_kind"] = parse_request_kind(html)
 
         if _LOGIN_MARK in str(response.url) or "请先登录" in text:
             status["message"] = "登录已过期，请重新运行 pdfget --ablesci-login"
@@ -459,6 +495,9 @@ class AbleSciClient:
         if href_match:
             status["file_ready"] = True
             status["download_url"] = href_match.group(1)
+        elif status["files"]:
+            status["file_ready"] = True
+            status["download_url"] = status["files"][0]["download_url"]
         for file_id_pattern in _ASSIST_FILE_ID_PATTERNS:
             file_id_match = file_id_pattern.search(html)
             if file_id_match:

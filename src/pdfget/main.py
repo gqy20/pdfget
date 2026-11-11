@@ -127,7 +127,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--ablesci-collect",
         action="store_true",
         help=(
-            "科研通收货：检查已发布的求助，下载已完成应助的 PDF"
+            "科研通收货：检查已发布的求助，下载已完成交付的正文 PDF 或补充附件"
             "（配合 -o 指定输出目录；完结后文件仅保留 24 小时）"
         ),
     )
@@ -140,6 +140,21 @@ def build_parser() -> argparse.ArgumentParser:
         "--ablesci-submit",
         action="store_true",
         help="与 -m 连用：把输入中的 DOI 发布为科研通文献求助（每篇消耗 10 积分），而非直接下载",
+    )
+    parser.add_argument(
+        "--request-kind",
+        choices=["paper", "supplements"],
+        default="paper",
+        help="科研通提交类型：正文或补充附件（默认 paper）",
+    )
+    parser.add_argument(
+        "--supplement-note", help="附件求助说明；可补充清单，或用于只有 DOI 的输入"
+    )
+    parser.add_argument("--official-url", help="附件求助对应的出版社官网链接")
+    parser.add_argument(
+        "--assist-file-id",
+        action="append",
+        help="科研通附件收货选择文件候选 ID；可重复指定",
     )
 
     parser.add_argument(
@@ -231,6 +246,16 @@ def main() -> None:
     """Run the CLI."""
     parser = build_parser()
     args = parser.parse_args()
+    if args.ablesci_submit and not args.m:
+        parser.error("--ablesci-submit 需要 -m 输入")
+    if args.request_kind == "supplements" and not args.ablesci_submit:
+        parser.error("--request-kind supplements 仅用于 --ablesci-submit")
+    if args.assist_file_id and not args.ablesci_collect:
+        parser.error("--assist-file-id 仅用于 --ablesci-collect")
+    if (args.supplement_note or args.official_url) and not (
+        args.ablesci_submit and args.request_kind == "supplements"
+    ):
+        parser.error("--supplement-note / --official-url 需要附件求助模式")
 
     log_level = "DEBUG" if args.v else args.log_level
     configure_logging(
@@ -308,7 +333,7 @@ def main() -> None:
                     _requests.Session(),
                     email=OA_CONTACT_EMAIL or email or NCBI_EMAIL,
                 )
-                if OA_RESOLVER_ENABLED
+                if OA_RESOLVER_ENABLED and args.request_kind == "paper"
                 else None
             )
             run_ablesci_submit_workflow(

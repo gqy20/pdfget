@@ -13,6 +13,7 @@ planning, download, reporting, logging, and CLI workflows.
 - `test_downloader.py`: single-paper PDF download behavior
 - `test_pmc_supplements.py`: multi-file PMC supplementary downloads, manifests, checksum validation, interrupted transfers, and CLI/report resume
 - `test_publisher_supplements.py`: DOI-only planning, publisher HTML/JATS/JSON-LD discovery, browser session fallback, shared storage and supplements-only resume
+- `test_ablesci_supplements.py`: supplementary request queues, typed deduplication, delivery candidate selection, multi-format/ZIP validation, fulfillment and retry
 - `test_searcher.py`: PubMed, Europe PMC, arXiv, and combined search behavior
 - `test_counter.py`: PMCID statistics and credential propagation
 - `test_config_paths.py`: cache/export behavior and public API migration boundaries

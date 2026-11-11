@@ -9,6 +9,7 @@ import re
 import tempfile
 import time
 import xml.etree.ElementTree as ET
+from email.message import Message
 from pathlib import Path
 from typing import Any, Literal, NotRequired, TypedDict
 
@@ -37,6 +38,8 @@ class SupplementEntry(TypedDict):
     retryable: bool
     attempts: int
     referer: NotRequired[str]
+    archive_members: NotRequired[list[dict[str, Any]]]
+    fulfillment: NotRequired[dict[str, Any]]
 
 
 class SupplementManifest(TypedDict):
@@ -46,6 +49,7 @@ class SupplementManifest(TypedDict):
     pmcid: str
     doi: NotRequired[str]
     landing_url: NotRequired[str]
+    assist_id: NotRequired[str]
     version: str
     source: str
     manifest_path: str
@@ -98,15 +102,18 @@ class SupplementDownloader:
     def _can_retry(self, exc: Exception) -> bool:
         return _retryable(exc)
 
-    def download(self, identifier: str) -> SupplementManifest:
-        """Refresh discovery; reuse verified files and retry failed/missing ones."""
-        kind, identifier = self._identity(identifier)
+    def _directory(self, kind: str, identifier: str) -> Path:
         folder = (
             identifier
             if kind == "pmcid"
             else "doi_" + hashlib.sha256(identifier.encode()).hexdigest()[:24]
         )
-        directory = self.output_dir.resolve() / "supplements" / folder
+        return self.output_dir.resolve() / "supplements" / folder
+
+    def download(self, identifier: str) -> SupplementManifest:
+        """Refresh discovery; reuse verified files and retry failed/missing ones."""
+        kind, identifier = self._identity(identifier)
+        directory = self._directory(kind, identifier)
         path = directory / "manifest.json"
         previous = self._load_manifest(path)
         manifest: SupplementManifest = {
@@ -134,14 +141,23 @@ class SupplementDownloader:
             # Preserve verified successes before replacing the previous manifest.
             # An interruption must not discard the SHA-256 fallback for old files.
             for entry in manifest["entries"]:
-                if entry["status"] != "pending":
-                    continue
                 old = old_entries.get(entry["id"], {})
                 entry["attempts"] = int(old.get("attempts") or 0)
                 try:
+                    if entry["status"] in {
+                        "pending",
+                        "unavailable",
+                    } and self._reuse_fulfillment(entry, old):
+                        continue
+                    if entry["status"] != "pending":
+                        continue
+                    if not Path(entry["filename"]).suffix and old.get("filename"):
+                        entry["filename"] = old["filename"]
                     target = self._file_path(directory, manifest["version"], entry)
                     entry["path"] = str(target)
                     if self._verified(target, entry, old):
+                        if "archive_members" in old:
+                            entry["archive_members"] = old["archive_members"]
                         entry.update(
                             {
                                 "status": "success",
@@ -237,6 +253,49 @@ class SupplementDownloader:
             headers={"Referer": entry["referer"]} if entry.get("referer") else None,
         )
 
+    def _reuse_fulfillment(self, entry: SupplementEntry, old: dict[str, Any]) -> bool:
+        fulfillment = old.get("fulfillment")
+        if not isinstance(fulfillment, dict) or old.get("md5", "") != entry["md5"]:
+            return False
+        path = Path(str(old.get("path") or ""))
+        if not path.resolve().is_relative_to(
+            (self.output_dir / "supplements").resolve()
+        ):
+            return False
+        if (
+            not path.is_file()
+            or not old.get("sha256")
+            or _digest(path, "sha256") != old["sha256"]
+        ):
+            return False
+        entry.update(
+            {
+                "status": "success",
+                "path": str(path),
+                "size": path.stat().st_size,
+                "sha256": old["sha256"],
+                "fulfillment": fulfillment,
+                "error": "",
+                "retryable": False,
+            }
+        )
+        return True
+
+    def _response_filename(self, entry: SupplementEntry, response: Any) -> str:
+        if Path(entry["filename"]).suffix:
+            return entry["filename"]
+        header = Message()
+        header["Content-Disposition"] = response.headers.get("Content-Disposition", "")
+        filename = header.get_filename()
+        return (
+            str(filename).replace("\\", "/").rsplit("/", 1)[-1]
+            if filename
+            else entry["filename"]
+        )
+
+    def _validate_file(self, entry: SupplementEntry, path: Path) -> None:
+        """Provider-specific validation after complete transfer, before rename."""
+
     @retry_with_backoff()
     def _transfer(self, entry: SupplementEntry, target: Path) -> tuple[int, str]:
         entry["attempts"] += 1
@@ -246,6 +305,9 @@ class SupplementDownloader:
         try:
             with self._open_response(entry) as response:
                 response.raise_for_status()
+                entry["filename"] = self._response_filename(entry, response)
+                target = self._file_path(target.parent, "", entry)
+                entry["path"] = str(target)
                 content_type = response.headers.get("Content-Type", "").lower()
                 if "text/html" in content_type and not entry[
                     "filename"
@@ -278,6 +340,7 @@ class SupplementDownloader:
                     raise requests.ConnectionError("Incomplete supplementary file")
                 if entry["md5"] and md5.hexdigest() != entry["md5"]:
                     raise requests.ConnectionError("Supplementary file MD5 mismatch")
+                self._validate_file(entry, temporary)
             temporary.replace(target)
             return size, sha256.hexdigest()
         finally:
@@ -313,17 +376,22 @@ class SupplementDownloader:
         )
 
     def _save_manifest(self, manifest: SupplementManifest) -> None:
-        self._summarize(manifest)
-        path = Path(manifest["manifest_path"])
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary: Path | None = None
-        try:
-            with tempfile.NamedTemporaryFile(
-                mode="w", encoding="utf-8", dir=path.parent, suffix=".tmp", delete=False
-            ) as stream:
-                temporary = Path(stream.name)
-                json.dump(manifest, stream, ensure_ascii=False, indent=2)
-            temporary.replace(path)
-        finally:
-            if temporary is not None:
-                temporary.unlink(missing_ok=True)
+        save_manifest(manifest)
+
+
+def save_manifest(manifest: SupplementManifest) -> None:
+    """Atomically save a manifest after recomputing file statistics."""
+    SupplementDownloader._summarize(manifest)  # noqa: SLF001
+    path = Path(manifest["manifest_path"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent, suffix=".tmp", delete=False
+        ) as stream:
+            temporary = Path(stream.name)
+            json.dump(manifest, stream, ensure_ascii=False, indent=2)
+        temporary.replace(path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)

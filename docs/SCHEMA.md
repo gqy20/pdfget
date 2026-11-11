@@ -235,6 +235,35 @@ DOI 官网来源沿用上述逐文件结构和统计字段，使用独立 schema
 
 发现顺序：DOI 重定向（失败时尝试 Crossref 注册官网 URL）→ 官网 HTML/元数据/JSON-LD/JATS → 最多 3 个同站显式关联的附件/XML 页面 → 可选浏览器渲染。链接合并去重，不推测附件数量或拼接猜测下载地址。正文任务与附件任务独立，`--resume` 从论文记录恢复附件模式。
 
+## 科研通附件队列与交付
+
+`failed_supplements.json` 和 `resubmit_supplements.json` 使用 `supplement_requests.v1`：
+
+```json
+{
+  "schema": "supplement_requests.v1",
+  "requests": [{
+    "doi": "10.1234/example",
+    "title": "Paper title",
+    "official_url": "https://publisher.example/article",
+    "manifest_path": "/absolute/output/supplements/doi_hash/manifest.json",
+    "discovery_status": "success",
+    "missing_files": [{"id": "original-file-id", "filename": "SI.pdf", "label": "SI", "source_url": "https://publisher.example/SI.pdf", "error": "403"}],
+    "needs_review": false
+  }]
+}
+```
+
+`note` 可补充请求说明；没有 `missing_files` 时必须明确提供 `note` / `--supplement-note`，才能提交。该队列与正文失败 DOI 清单独立，只在显式 `--ablesci-submit --request-kind supplements` 时发布；`--dry-run --format json` 返回同结构预览，不进行认证或提交。
+
+`ablesci_state.v1.assists` 的正文键继续是 DOI，附件键为 `supplements:<doi>`，元数据包含 `kind=supplements`、真实 DOI、官网链接、附件要求、求助单号、状态和错误。新增状态：`submission_unknown`（提交结果未知，阻止重复发布）、`partial`（文件未全部完成）、`needs_review`（候选/完整性需要核对）、`awaiting_acceptance`（已保存但未完成平台采纳）。原 `submitted/collected/expired` 状态继续使用。
+
+`candidates` 保存解析出的交付 ID、`assist_file_id`、下载入口、文件名及已采纳标记。多个替代候选需要通过可重复的 `--assist-file-id` 选择；同一平台文件 ID 的多个下载文件会保留不同的本地 ID。`files` 保存逐文件下载记录，`delivery_manifest_path` 指向独立交付清单，`selected_file_ids` 支持续收，`fulfilled_files` / `linked_files` 记录附件要求的匹配结果。
+
+交付清单沿用 `supplement_manifest.v1`，`source=ablesci`，增加 `assist_id`，路径为 `supplements/doi_<哈希>/ablesci/<单号>/manifest.json`。`source_url` 为稳定的科研通下载入口，不持久化一次性下载令牌；每次重试重新获取令牌，沿用已有的免费线路策略。`archive_members` 保存 ZIP 成员的 `filename/size/md5`，Office ZIP 容器只校验格式，不作为独立附件清单展开。
+
+成功核对的原附件记录可以附加 `fulfillment`：`source/assist_id/manifest_path/delivery_id/archive_member`。原 `source_url` 保留，`path` 和 `sha256` 指向已交付的文件或 ZIP；ZIP 成员位置由 `archive_member` 指示。缓存复用前验证路径属于当前输出目录、文件 SHA-256 及原远端 MD5 标识没有变化。文件名或成员存在歧义、MD5 不符时，不自动更新原附件为成功。
+
 ## run_summary.v2
 
 每次下载都会在输出目录保存运行报告：

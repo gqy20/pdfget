@@ -311,6 +311,46 @@ pdfget --ablesci-logout
 
 ## 使用示例
 
+### 科研通补充附件求助与收货
+
+附件下载会另外生成 `failed_supplements.json`（`supplement_requests.v1`），包含 DOI、官网页、附件名称、失败原因和原清单路径。正文失败清单仍为 `failed_dois.csv`，两者独立。每次运行会刷新本次附件失败清单，成功后写为空清单。
+
+```bash
+# 1. 先从官网获取附件，保存缺失清单
+uv run pdfget -m dois.csv --supplements-only -o pdfs
+
+# 2. 预览附件求助，不登录、不发布、不扣积分
+uv run pdfget --ablesci-submit --request-kind supplements -m pdfs/failed_supplements.json -o pdfs --dry-run
+
+# 3. 明确提交附件专用求助（默认每条悬赏 10 积分）
+uv run pdfget --ablesci-submit --request-kind supplements -m pdfs/failed_supplements.json -o pdfs
+
+# 4. 收货；重复执行会验证并复用已经下载的附件
+uv run pdfget --ablesci-collect -o pdfs
+
+# 多个不同应助候选时，查看 ablesci_state.json 的 candidates，明确选择
+uv run pdfget --ablesci-collect -o pdfs --assist-file-id FILE_ID
+# 可重复提供 --assist-file-id，选择多个交付文件
+```
+
+只有 DOI、尚未建立附件清单时，可提供具体说明与官网页：
+
+```bash
+uv run pdfget --ablesci-submit --request-kind supplements -m "10.1234/example" --supplement-note "需要 Supplementary Information PDF 与 Table S1，不需要正文" --official-url "https://publisher.example/article" -o pdfs
+```
+
+无可核对附件名称且没有明确说明的记录会提示补全，避免把“页面尚未识别”误当成确实存在的缺失附件。正文与补充材料分开发布，附件提交不会被本地已有正文或 OA 正文快检跳过。原正文命令保持默认 `--request-kind paper`。
+
+状态文件继续使用 `ablesci_state.v1`：正文保留 DOI 键，附件使用 `supplements:<doi>` 键。请求结果不确定时记为 `submission_unknown`，后续提交不会重复发单，应先核对平台；单号未识别的已提交附件请求可在收货时通过平台列表重新关联。
+
+附件交付使用通用下载、临时文件、校验和失败重试，保存到 `supplements/doi_<哈希>/ablesci/<求助单号>/manifest.json` 及同目录文件。支持 PDF、Excel、Word、CSV、ZIP 等格式；ZIP 只校验和记录成员，不自动解压。单包超过 5000 个成员或总解压体积 512 MiB 时留待人工核对。不同应助人的多个候选不会默认全部下载；同一已识别交付 ID 下的多个文件会一起处理。
+
+下载及所需附件核对全部完成后才自动采纳；部分失败记为 `partial`，再次收货只补下载未完成项。文件名/ZIP 成员不能唯一匹配、校验不符或附件范围未知时保留文件并记录 `needs_review`，可到详情页核对并采纳；已在平台确认的交付可再次收货完成本地记录。采纳接口失败记为 `awaiting_acceptance`，再次收货可重试。这里的文件名、格式及校验核对不等于内容语义核验。
+
+与原清单精确匹配的文件会写入 `fulfillment` 来源信息，保留原官网 URL；ZIP 交付会额外记录 `archive_member`。后续官网/PMC 续跑会验证本地交付文件并复用。ZIP 内文件仍通过 ZIP 路径及成员名定位。请使用同一输出目录，以便安全核对路径和复用文件。
+
+过期附件请求写入 `resubmit_supplements.json`，只能用附件提交命令重新发布，不会混入正文的 `resubmit_dois.csv`。正文和附件收货可在同一次 `--ablesci-collect` 中处理。
+
 ### 基础搜索和下载
 
 ```bash

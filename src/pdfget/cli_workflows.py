@@ -65,6 +65,12 @@ from .protocols import DownloadContext, SearchProvider
 from .run_report import build_run_summary, load_failed_papers, save_run_summary
 from .schemas import DownloadPayload, DownloadResult, PmcidStats, SearchPayload
 from .storage import LocalPDFStore
+from .supplement_requests import (
+    export_failed_supplements,
+    read_requests,
+    request_key,
+    write_requests,
+)
 
 
 class CliFetcher(SearchProvider, DownloadContext, Protocol):
@@ -364,6 +370,9 @@ def emit_download_results(
 ) -> Path:
     """Render download results for machines and save a schema-first payload."""
     payload = build_download_payload(results, source=source, input_value=input_value)
+    if any(result.get("supplements") for result in results):
+        queue = export_failed_supplements(results, output_dir)
+        logger.info(f"附件缺失清单已保存: {queue}")
     if output_format == "json":
         print(json.dumps(payload, ensure_ascii=False, indent=2))
 
@@ -751,6 +760,8 @@ class AbleSciSubmitWorkflowArgs(Protocol):
     m: str
     c: str | None
     o: str
+    official_url: str | None
+    supplement_note: str | None
 
 
 class AbleSciCollectWorkflowArgs(Protocol):
@@ -893,6 +904,37 @@ def run_ablesci_submit_workflow(
     oa_resolver: Any = None,
 ) -> None:
     """把输入中的 DOI 逐条发布为科研通求助（低频串行，单次有上限）。"""
+    if getattr(args, "request_kind", "paper") == "supplements":
+        from .ablesci_supplements import submit_supplements
+
+        if Path(args.m).suffix.lower() == ".json":
+            requests = read_requests(args.m)
+        else:
+            requests = [
+                {"doi": doi, "missing_files": []}
+                for doi in _collect_dois_from_input(args.m, args.c)
+            ]
+        for request in requests:
+            if getattr(args, "official_url", None):
+                request["official_url"] = args.official_url
+            if getattr(args, "supplement_note", None):
+                request["note"] = args.supplement_note
+        if getattr(args, "dry_run", False):
+            preview = json.dumps(
+                {"schema": "supplement_requests.v1", "requests": requests},
+                ensure_ascii=False,
+                indent=2,
+            )
+            if getattr(args, "format", None) == "json":
+                print(preview)
+            else:
+                logger.info(preview)
+            logger.info("附件求助预览完成，未登录、发布或扣分")
+            return
+        client = _ablesci_client_or_none(logger, client_cls)
+        if client is not None:
+            submit_supplements(client, requests, args.o, logger, _resolve_assist_title)
+        return
     logger.info("\n科研通文献求助提交")
     client = _ablesci_client_or_none(logger, client_cls)
     if client is None:
@@ -1094,7 +1136,15 @@ def run_ablesci_collect_workflow(
 
     while True:
         pass_count += 1
-        collected, waiting, failed, expired_dois = _collect_pass(client, args.o, logger)
+        selected_ids = getattr(args, "assist_file_id", None)
+        if selected_ids:
+            collected, waiting, failed, expired_dois = _collect_pass(
+                client, args.o, logger, selected_ids=selected_ids
+            )
+        else:
+            collected, waiting, failed, expired_dois = _collect_pass(
+                client, args.o, logger
+            )
         total_collected += collected
 
         if not wait or waiting == 0 or time.time() >= deadline:
@@ -1125,17 +1175,24 @@ def run_ablesci_collect_workflow(
 
 
 def _collect_pass(
-    client: AbleSciClient, output_dir: str, logger: Logger
+    client: AbleSciClient,
+    output_dir: str,
+    logger: Logger,
+    *,
+    selected_ids: list[str] | None = None,
 ) -> tuple[int, int, int, list[str]]:
     """单轮收集：返回 (成功数, 等待数, 失败数, 过期DOI列表)。"""
     state = load_state(output_dir)
     assists = state["assists"]
 
     tracked: dict[str, dict] = {
-        doi: meta for doi, meta in assists.items() if entry_is_active(meta)
+        doi: meta
+        for doi, meta in assists.items()
+        if entry_is_active(meta)
+        or (meta.get("kind") == "supplements" and meta.get("status") == "needs_review")
     }
     for assist_id in client.list_my_pending_confirmations():
-        if any(str(meta.get("assist_id")) == assist_id for meta in tracked.values()):
+        if any(str(meta.get("assist_id")) == assist_id for meta in assists.values()):
             continue
         tracked[f"assist:{assist_id}"] = {
             "assist_id": assist_id,
@@ -1144,7 +1201,7 @@ def _collect_pass(
             "title": "",
         }
     for assist_id in client.list_my_waiting_requests():
-        if any(str(meta.get("assist_id")) == assist_id for meta in tracked.values()):
+        if any(str(meta.get("assist_id")) == assist_id for meta in assists.values()):
             continue
         tracked[f"assist:{assist_id}"] = {
             "assist_id": assist_id,
@@ -1159,7 +1216,8 @@ def _collect_pass(
     store = LocalPDFStore(output_dir)
     collected = failed = waiting = 0
     expired_dois: list[str] = []
-    for index, (doi, meta) in enumerate(tracked.items(), 1):
+    for index, (tracking_key, meta) in enumerate(tracked.items(), 1):
+        doi = str(meta.get("doi") or tracking_key.removeprefix("supplements:"))
         assist_id = str(meta.get("assist_id") or "")
         if not assist_id:
             logger.warning(f"  [{index}/{len(tracked)}] {doi} 缺少求助单号，跳过")
@@ -1170,6 +1228,21 @@ def _collect_pass(
         if doi.startswith("assist:") and status.get("doi"):
             doi = str(status["doi"])
             meta["doi"] = doi
+        kind = str(meta.get("kind") or status.get("request_kind") or "paper")
+        meta["kind"] = kind
+        if kind == "supplements":
+            tracking_key = request_key(doi, kind)
+            existing = assists.get(tracking_key) or {}
+            if existing and not existing.get("assist_id"):
+                meta = {
+                    **existing,
+                    "assist_id": assist_id,
+                    "doi": doi,
+                    "kind": kind,
+                    "status": "submitted",
+                }
+        elif not doi.startswith("assist:"):
+            tracking_key = doi
         message = str(status.get("message") or "")
         if "登录已过期" in message:
             logger.error(message)
@@ -1181,12 +1254,35 @@ def _collect_pass(
             logger.warning("  求助文件已超 24 小时窗口被删除")
             failed += 1
         elif status.get("file_ready"):
-            if _collect_ablesci_file(client, doi, status, meta, store, logger):
+            if kind == "supplements":
+                from .ablesci_supplements import collect_supplements
+
+                success = collect_supplements(
+                    client,
+                    doi,
+                    status,
+                    meta,
+                    output_dir,
+                    logger,
+                    selected_ids=selected_ids or meta.get("selected_file_ids"),
+                )
+            else:
+                success = _collect_ablesci_file(
+                    client, doi, status, meta, store, logger
+                )
+            if success:
                 collected += 1
                 log_point(state, "collect", 0, doi=doi, note="收货完成")
             else:
                 failed += 1
         elif status.get("awaiting_confirm") and status.get("assist_file_id"):
+            if kind == "supplements":
+                meta["status"] = "awaiting_acceptance"
+                meta["error"] = "缺少下载链接，未验证附件前不会自动采纳"
+                state["assists"][tracking_key] = meta
+                save_state(output_dir, state)
+                failed += 1
+                continue
             accepted = client.accept_file(str(status["assist_file_id"]))
             if accepted.get("success"):
                 logger.info("  已采纳应助文件，重新检查下载链接")
@@ -1210,7 +1306,7 @@ def _collect_pass(
         if not doi.startswith("assist:"):
             meta["assist_id"] = assist_id
             meta["doi"] = doi
-            state["assists"][doi] = meta
+            state["assists"][tracking_key] = meta
         save_state(output_dir, state)
         if index < len(tracked):
             time.sleep(ABLESCI_COLLECT_SPACING)
@@ -1221,9 +1317,28 @@ def _collect_pass(
 def _emit_resubmit_list(state: dict, output_dir: str, logger: Logger) -> None:
     """优化③：把过期/失败的 DOI 写入 resubmit_dois.csv，可直接回喂 submit。"""
     dois: list[str] = []
+    supplements = []
     for doi, meta in (state.get("assists") or {}).items():
+        if meta.get("kind") == "supplements" or doi.startswith("supplements:"):
+            if meta.get("status") == "expired":
+                supplements.append(meta)
+            continue
         if meta.get("status") == "expired" and doi not in dois:
             dois.append(doi)
+    write_requests(Path(output_dir) / "resubmit_supplements.json", supplements)
+    queue = Path(output_dir) / "failed_supplements.json"
+    if queue.is_file():
+        with contextlib.suppress(OSError, ValueError):
+            outstanding = [
+                r
+                for r in read_requests(queue)
+                if (
+                    state.get("assists", {}).get(request_key(r["doi"], "supplements"))
+                    or {}
+                ).get("status")
+                != "collected"
+            ]
+            write_requests(queue, outstanding)
     if not dois:
         return
     path = Path(output_dir) / "resubmit_dois.csv"

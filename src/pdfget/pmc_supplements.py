@@ -69,6 +69,7 @@ class PMCSupplementDownloader(SupplementDownloader):
         metadata = json.loads(self._read(f"{version}/{version}.json"))
         root = ET.fromstring(self._read(f"{version}/{version}.xml"))
         checksums = self._checksums(metadata)
+        manifest["doi"] = str(metadata.get("doi") or manifest.get("doi") or "")
         available = {key for key in keys if key.startswith(version + "/")}
         entries: dict[str, SupplementEntry] = {}
         for element in root.iter():
