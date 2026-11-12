@@ -92,12 +92,14 @@ class UnifiedDownloadManager:
             time.sleep(self._get_delay())
             downloader = self._get_thread_downloader()
             result = downloader.download_paper(paper)
-            result["doi"] = paper.get("doi", "")
+            result["doi"] = paper.get("doi") or result.get("doi", "")
             result["pmcid"] = paper.get("pmcid", "") or ""
             result["arxiv_id"] = paper.get("arxiv_id", "") or ""
 
             success = result.get("success", False)
-            pdf_downloaded = bool(result.get("path"))
+            pdf_downloaded = bool(result.get("path")) and (
+                result.get("source") != "cnki" or result.get("body_format") == "pdf"
+            )
             self._update_progress(success, pdf_downloaded)
             return result
         except Exception as exc:
@@ -131,9 +133,38 @@ class UnifiedDownloadManager:
         self._pdf_count = 0
 
         ordered_results: list[dict[str, Any] | None] = [None] * len(papers)
+        # CNKI needs one visible browser and one permission prompt at a time.
+        # Run on the caller thread so persistent profiles are not raced by workers.
+        cnki_paused = ""
+        for index, paper in enumerate(papers):
+            if not paper.get("cnki_url"):
+                continue
+            if cnki_paused:
+                ordered_results[index] = {
+                    "source": "cnki",
+                    "success": False,
+                    "cnki_url": paper["cnki_url"],
+                    "cnki_status": cnki_paused,
+                    "cnki_retryable": True,
+                    "stage": cnki_paused,
+                    "error": "前一篇知网文献等待人工处理，暂停后续知网任务，请处理后续跑",
+                }
+                self._update_progress(False)
+                continue
+            result = self._download_single_task(paper, timeout)
+            ordered_results[index] = result
+            if result.get("cnki_status") in {
+                "waiting_permission",
+                "waiting_download",
+                "needs_login",
+                "needs_verification",
+            }:
+                cnki_paused = result["cnki_status"]
         with ThreadPoolExecutor(max_workers=self.max_workers) as executor:
             future_to_index: dict[Any, int] = {}
             for index, paper in enumerate(papers):
+                if paper.get("cnki_url"):
+                    continue
                 future = executor.submit(self._download_single_task, paper, timeout)
                 future_to_index[future] = index
 
@@ -200,8 +231,9 @@ class UnifiedDownloadManager:
         arxiv_count = sum(
             1 for paper in papers if paper.get("arxiv_id") or paper.get("pdf_url")
         )
+        cnki_count = sum(1 for paper in papers if paper.get("cnki_url"))
 
-        if not doi_count and not pmcid_count and not arxiv_count:
+        if not doi_count and not pmcid_count and not arxiv_count and not cnki_count:
             self.logger.warning("没有有效的 DOI、PMCID 或 arXiv 标识符可以下载")
             return []
 

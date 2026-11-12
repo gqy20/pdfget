@@ -5,6 +5,8 @@ from __future__ import annotations
 import re
 from typing import Any, NotRequired, TypedDict, cast
 
+from .cnki import is_cnki_url
+
 
 class PaperRecord(TypedDict):
     """Normalized paper record shape used across the project."""
@@ -34,6 +36,9 @@ class PaperRecord(TypedDict):
     with_supplements: NotRequired[bool]
     supplements_only: NotRequired[bool]
     landing_url: NotRequired[str]
+    cnki_url: NotRequired[str]
+    cnki_id: NotRequired[str]
+    cnki_format: NotRequired[str]
 
 
 def _normalize_authors(value: Any) -> list[str]:
@@ -53,6 +58,8 @@ def _normalize_year(value: Any) -> str:
 
 def build_identifier(record: dict[str, Any]) -> tuple[str, str]:
     """Return the preferred identifier and its type."""
+    if record.get("cnki_url"):
+        return str(record.get("cnki_id") or record["cnki_url"]), "cnki"
     if record.get("pmcid"):
         return str(record["pmcid"]), "pmcid"
     if record.get("doi"):
@@ -66,6 +73,8 @@ def build_identifier(record: dict[str, Any]) -> tuple[str, str]:
 
 def compute_download_fields(record: dict[str, Any]) -> tuple[bool, str]:
     """Return whether the record is downloadable and the preferred URL."""
+    if record.get("cnki_url"):
+        return True, str(record["cnki_url"])
     if record.get("pdf_url"):
         return True, str(record["pdf_url"])
     if record.get("pmcid"):
@@ -126,11 +135,20 @@ def normalize_paper_record(
         base["with_supplements"] = True
     if paper.get("landing_url"):
         base["landing_url"] = str(paper["landing_url"])
+    cnki_url = str(paper.get("cnki_url") or "")
+    if not cnki_url and is_cnki_url(str(paper.get("landing_url") or "")):
+        cnki_url = str(paper["landing_url"])
+    if is_cnki_url(cnki_url):
+        base["cnki_url"] = cnki_url
+        base["cnki_id"] = str(paper.get("cnki_id") or "")
+        base["cnki_format"] = str(paper.get("cnki_format") or "auto")
     identifier, identifier_type = build_identifier(base)
     is_downloadable, download_url = compute_download_fields(base)
 
     if not base["download_type"]:
-        if base["pmcid"]:
+        if base.get("cnki_url"):
+            base["download_type"] = "cnki"
+        elif base["pmcid"]:
             base["download_type"] = "pmc"
         elif base["arxiv_id"]:
             base["download_type"] = "arxiv"

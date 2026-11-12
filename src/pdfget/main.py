@@ -94,7 +94,7 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="INPUT",
         help=(
             "批量输入：CSV 路径、文献库文件（.bib/.ris）、单值标识符或逗号分隔列表，"
-            "自动识别 PMCID/PMID/DOI/arXiv ID（含新式 YYMM.NNNNN 与旧式 cs.LG/0703001）"
+            "自动识别 PMCID/PMID/DOI/arXiv ID 和知网文章链接"
         ),
     )
     group.add_argument(
@@ -177,14 +177,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("-d", action="store_true", help="下载 PDF")
     parser.add_argument(
+        "--cnki-format",
+        choices=["auto", "pdf", "caj"],
+        default="auto",
+        help="知网正文格式：auto 优先 PDF、无 PDF 时选 CAJ；支持现有浏览器 profile/CDP 登录态",
+    )
+    parser.add_argument(
         "--with-supplements",
         action="store_true",
-        help="同时下载 PMC 或 DOI 官网补充附件，保存逐文件清单并支持失败续跑",
+        help="同时下载 PMC、DOI 官网或知网增强出版附件，保存逐文件清单并支持失败续跑",
     )
     parser.add_argument(
         "--supplements-only",
         action="store_true",
-        help="只发现并下载补充附件，不下载正文 PDF（支持 DOI / PMCID）",
+        help="只发现并下载补充附件，不下载正文（支持 DOI / PMCID / 知网文章链接）",
     )
     parser.add_argument(
         "-t", metavar="N", type=int, default=3, help="并发线程数（默认: 3）"

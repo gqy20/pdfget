@@ -31,7 +31,24 @@ class SupplementEntry(TypedDict):
     source_url: str
     md5: str
     sha256: str
-    status: Literal["pending", "success", "failed", "unavailable", "external"]
+    status: Literal[
+        "pending",
+        "success",
+        "failed",
+        "unavailable",
+        "external",
+        "downloading",
+        "waiting_permission",
+        "waiting_download",
+        "needs_login",
+        "needs_verification",
+        "link_expired",
+        "invalid_file",
+        "download_failed",
+        "identity_mismatch",
+        "discovery_failed",
+        "access_denied",
+    ]
     path: str
     size: int
     error: str
@@ -360,6 +377,17 @@ class SupplementDownloader:
                     "failed",
                     "unavailable",
                     "external",
+                    "downloading",
+                    "waiting_permission",
+                    "waiting_download",
+                    "needs_login",
+                    "needs_verification",
+                    "link_expired",
+                    "invalid_file",
+                    "download_failed",
+                    "identity_mismatch",
+                    "discovery_failed",
+                    "access_denied",
                 )
             },
         }

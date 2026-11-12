@@ -115,7 +115,13 @@ def build_papers_from_identifiers(identifiers: list[str]) -> list[dict]:
     papers: list[dict] = []
     for identifier in identifiers:
         id_type = IdentifierUtils.detect_identifier_type(identifier)
-        if id_type == "pmcid":
+        if id_type == "cnki":
+            papers.append(
+                normalize_paper_record(
+                    {"cnki_url": identifier, "source": "cnki", "title": "知网文献"}
+                )
+            )
+        elif id_type == "pmcid":
             normalized_pmcid = IdentifierUtils.format_pmcid(identifier)
             if normalized_pmcid:
                 papers.append(

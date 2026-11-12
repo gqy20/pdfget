@@ -77,6 +77,10 @@ class PDFDownloader:
         ``pdf_requested`` / ``pdf_success`` are both false.
         """
         record = normalize_paper_record(paper, str(paper.get("source") or ""))
+        if record.get("cnki_url"):
+            from .cnki_download import CNKIDownloader
+
+            return CNKIDownloader(self.store.output_dir).download(dict(record))
         only = bool(record.get("supplements_only"))
         with_supplements = bool(record.get("with_supplements") or only)
         if record["pmcid"]:

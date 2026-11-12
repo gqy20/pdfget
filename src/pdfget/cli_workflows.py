@@ -145,7 +145,12 @@ class ResumeWorkflowArgs(CommonWorkflowArgs, Protocol):
 def log_download_stats(logger: Logger, results: list[DownloadResult]) -> dict[str, int]:
     """Log download statistics and return the summary."""
     success_count = sum(1 for r in results if r.get("success"))
-    pdf_count = sum(1 for r in results if r.get("path"))
+    pdf_count = sum(
+        1
+        for r in results
+        if r.get("path")
+        and (r.get("source") != "cnki" or r.get("body_format") == "pdf")
+    )
 
     logger.info("\n下载统计:")
     logger.info(f"   总计: {len(results)}")
@@ -165,6 +170,15 @@ def log_download_stats(logger: Logger, results: list[DownloadResult]) -> dict[st
         discovery_failures = sum(m["discovery_status"] != "success" for m in manifests)
         if discovery_failures:
             logger.info(f"   附件发现未完成: {discovery_failures} 篇（详情见运行报告）")
+        unfinished = sum(
+            entry["status"] not in {"success", "failed", "unavailable", "external"}
+            for manifest in manifests
+            for entry in manifest["entries"]
+        )
+        if unfinished:
+            logger.info(
+                f"   附件待处理: {unfinished} 个（含权限/登录等待，详情见运行报告）"
+            )
 
     return {
         "total": len(results),
@@ -249,7 +263,13 @@ def emit_download_plan(logger: Logger, plan: DownloadPlan, output_dir: str) -> P
 
 
 def _enable_supplements(plan: DownloadPlan, args: CommonWorkflowArgs) -> None:
-    """Persist the opt-in on paper records so plan/report resume retains it."""
+    """Persist file options so plan/report resume retains them."""
+    for entry in plan["entries"]:
+        if (
+            entry["paper"].get("cnki_url")
+            and getattr(args, "cnki_format", "auto") != "auto"
+        ):
+            entry["paper"]["cnki_format"] = str(getattr(args, "cnki_format", "auto"))
     if getattr(args, "with_supplements", False) or getattr(
         args, "supplements_only", False
     ):
@@ -280,6 +300,8 @@ def get_primary_identifier_display(paper: dict[str, Any]) -> tuple[str, str]:
         return "DOI", identifier
     if identifier and identifier_type == "pmid":
         return "PMID", identifier
+    if identifier and identifier_type == "cnki":
+        return "CNKI", identifier
 
     if paper.get("pmcid"):
         return "PMCID", str(paper["pmcid"])

@@ -40,6 +40,15 @@ def _result_paper(result: DownloadResult) -> PaperRecord:
             "pdf_url": result.get("pdf_url") or result.get("source_url") or "",
             "title": result.get("title") or "",
             "source": result.get("source") or "download_result",
+            **(
+                {
+                    "cnki_url": result["cnki_url"],
+                    "cnki_id": result.get("cnki_id", ""),
+                    "cnki_format": result.get("cnki_format", "auto"),
+                }
+                if result.get("cnki_url")
+                else {}
+            ),
             **({"with_supplements": True} if result.get("supplements") else {}),
             **(
                 {"supplements_only": True}
@@ -73,6 +82,12 @@ def _build_download_entry(
     supplements = result.get("supplements")
     incomplete_supplements = bool(supplements and not supplements["success"])
     report_paper: dict[str, Any] = dict(paper)
+    if result.get("cnki_url"):
+        report_paper.update(
+            cnki_url=result["cnki_url"],
+            cnki_id=result.get("cnki_id", ""),
+            cnki_format=result.get("cnki_format", "auto"),
+        )
     if supplements:
         report_paper["with_supplements"] = True
         if result.get("pdf_requested") is False:
@@ -179,6 +194,17 @@ def diagnose_failure(
     paper: dict[str, Any] | PaperRecord,
 ) -> tuple[str, bool, str, str]:
     """Classify a failed result and return category, retry flag, reason, and advice."""
+    if result.get("cnki_url") and (
+        not result.get("success")
+        or (result.get("supplements") and not result["supplements"]["success"])
+    ):
+        status = result.get("cnki_status") or "download_cnki"
+        return (
+            status,
+            bool(result.get("cnki_retryable", True)),
+            status,
+            "请检查知网机构登录、人工验证或 Chrome 下载多个文件权限后续跑；已校验文件将跳过，失效链接重新发现。",
+        )
     supplements = result.get("supplements")
     if (
         supplements
@@ -340,6 +366,10 @@ def build_run_stats(entries: list[RunSummaryEntry]) -> dict[str, Any]:
                 "failed",
                 "unavailable",
                 "external",
+                "waiting_permission",
+                "waiting_download",
+                "needs_login",
+                "needs_verification",
             )
         }
         stats["supplements"]["discovery_failed"] = sum(

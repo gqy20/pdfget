@@ -8,11 +8,12 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Literal, TypedDict, cast
 
+from .cnki import article_key
 from .paper_schema import PaperRecord, normalize_paper_record
 from .protocols import IdentifierResolver, OAPdfResolver
 
 DownloadStrategy = Literal[
-    "local", "pmc", "arxiv", "direct_pdf", "browser", "supplements"
+    "local", "pmc", "arxiv", "direct_pdf", "browser", "supplements", "cnki"
 ]
 PlanStatus = Literal["ready", "skipped"]
 SkipReason = Literal[
@@ -61,6 +62,8 @@ def choose_download_strategy(
     has_local_copy: bool = False,
 ) -> DownloadStrategy | None:
     """Return the preferred download strategy for a normalized paper record."""
+    if paper.get("cnki_url"):
+        return "cnki"
     if paper.get("supplements_only"):
         return "supplements" if paper["doi"] or paper["pmcid"] else None
     if has_local_copy and paper["doi"]:
@@ -81,6 +84,8 @@ def choose_download_strategy(
 
 def build_dedupe_key(paper: PaperRecord) -> str:
     """Return a stable key for duplicate detection."""
+    if paper.get("cnki_url"):
+        return "cnki:" + (paper.get("cnki_id") or article_key(paper["cnki_url"]))
     if paper["pmcid"]:
         return f"pmcid:{paper['pmcid'].lower()}"
     if paper["doi"]:
@@ -110,6 +115,8 @@ def _resolve_download_record(
     doi_to_oa: Mapping[str, tuple[str, str]],
 ) -> tuple[PaperRecord, str, str]:
     """Add resolved download identifiers to a paper record when possible."""
+    if paper.get("cnki_url"):
+        return paper, "", ""
     if paper["pmcid"]:
         return paper, "", ""
     if not paper.get("with_supplements") and (paper["arxiv_id"] or paper["pdf_url"]):
@@ -173,6 +180,7 @@ def build_download_plan(
         paper["doi"]
         for paper in normalized_papers
         if paper["doi"]
+        and not paper.get("cnki_url")
         and not paper["pmcid"]
         and (paper.get("with_supplements") or not choose_download_strategy(paper))
     ]
@@ -185,6 +193,7 @@ def build_download_plan(
         paper["doi"]
         for paper in normalized_papers
         if paper["doi"]
+        and not paper.get("cnki_url")
         and not paper.get("supplements_only")
         and not (paper["pmcid"] or paper["arxiv_id"] or paper["pdf_url"])
         and paper["doi"] not in doi_to_pmcid

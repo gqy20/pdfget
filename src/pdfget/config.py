@@ -132,6 +132,11 @@ BROWSER_PROFILE_DIR = Path(
 # 适用于出版社 Cloudflare 拦截自动化浏览器的场景（用真实浏览器会话）
 BROWSER_DOWNLOAD_CDP = os.environ.get("PDFGET_BROWSER_CDP", "")
 
+# CNKI native downloads: first wait for the response, then allow manual Chrome
+# multiple-download permission handling without clicking or changing settings.
+CNKI_DOWNLOAD_WAIT = max(1, int(os.environ.get("PDFGET_CNKI_DOWNLOAD_WAIT", "15")))
+CNKI_PERMISSION_WAIT = max(1, int(os.environ.get("PDFGET_CNKI_PERMISSION_WAIT", "120")))
+
 # 科研通（AbleSci）文献求助设置 —— 用户 opt-in 兜底通道，无凭据时整条通道不存在
 ABLESCI_COOKIE = os.environ.get("PDFGET_ABLESCI_COOKIE", "")  # 环境变量优先于凭据文件
 ABLESCI_BASE_URL = "https://www.ablesci.com"

@@ -41,6 +41,13 @@ class DownloadResult(TypedDict, total=False):
     pdf_requested: bool
     pdf_success: bool
     supplements_only: bool
+    cnki_url: str
+    cnki_id: str
+    cnki_format: str
+    cnki_status: str
+    cnki_retryable: bool
+    cnki_manifest_path: str
+    body_format: str
 
 
 class DownloadPayload(TypedDict):

@@ -59,6 +59,40 @@ PDFGet 是一个专为科研工作者设计的智能文献获取工具，集成 
 
 ## 快速开始
 
+### 知网浏览器下载
+
+支持知网文章详情链接、旧版详情链接和 `link.cnki.net/urlid/…`，可直接传入 `-m` 或放在 CSV 的 URL 列中。知网链接自动走专用浏览器通道，不要求文章有 DOI。需要已授权的机构访问环境；默认复用项目配置的可见浏览器持久 profile，也可通过 `PDFGET_BROWSER_CDP` 连接已启动调试端口的浏览器。
+
+```powershell
+# 项目环境启用可选浏览器依赖
+uv sync --extra browser
+
+# 正文与全部增强出版附件
+uv run pdfget -m "https://link.cnki.net/urlid/11.3495.R.20250226.1720.003" --with-supplements -o data/cnki
+
+# 只下载附件；不会下载正文
+uv run pdfget -m "https://link.cnki.net/urlid/11.3495.R.20250226.1720.003" --supplements-only -o data/cnki
+
+# 正文默认 auto：页面有 PDF 时选 PDF，否则选 CAJ。可明确指定格式。
+uv run pdfget -m "知网文章详情链接" --cnki-format caj -o data/cnki
+
+# 可选：复用已经开启 CDP 的浏览器。仅设置地址不会为普通 Chrome 开启调试端口。
+$env:PDFGET_BROWSER_CDP = "http://127.0.0.1:9222"
+
+# 续跑需使用原输出目录，校验并跳过已完成文件
+uv run pdfget --resume data/cnki/run_summary.json -o data/cnki
+```
+
+- 正文保存在 `输出目录/cnki/<原生文献身份哈希>/`，多附件保存在 `输出目录/supplements/cnki_<哈希>/`；分别保存文章状态和附件清单。文件名包含稳定身份哈希，同名附件不会覆盖。
+- 通过完整附件接口发现所有附件，包括页面“更多”后面的文件。正文与附件分别记录结果；单个文件失败不会丢弃已完成文件。
+- Chrome 出现“下载多个文件”提示时，请手动点击“允许”。程序只点击当前入口一次，记录 `waiting_permission` 并等待下载事件，暂停后续文件；不会修改浏览器权限设置。默认普通下载事件等待 15 秒、权限等待 120 秒，可通过 `PDFGET_CNKI_DOWNLOAD_WAIT` / `PDFGET_CNKI_PERMISSION_WAIT` 调整。
+- 原生权限提示不能通过网页 DOM 可靠读取：有文件响应但尚无下载事件时记为 `waiting_permission`；连文件响应也未确认时记为 `waiting_download`，提示检查网络、下载页面及权限，不擅自认定原因。等待超时会保存可续跑状态，关闭本次打开的下载页，防止迟到请求与重试重复下载；再次续跑时，请在等待窗口内处理提示。
+- 登录或人工验证未完成会记录 `needs_login` / `needs_verification` 并保留窗口等待，等待时长由现有 `PDFGET_BROWSER_VERIFY_TIMEOUT` 控制（默认 120 秒）。超时后暂停本批后续知网任务，其他来源仍可继续；完成验证后可续跑。
+- 链接失效时返回文章页重新发现入口，单个文件每轮最多刷新重试一次；最终下载票据不保存为永久文件链接。续跑先检查大小、SHA-256 和文件签名；损坏、丢失或失败项才重新下载。
+- HTTP 200、页面点击成功和网络里的导航中断都不作为成功依据。只有浏览器完成下载、文件实际保存且格式检查通过才标记成功。CAJ 保留原格式，不冒充 PDF；PDF 检查文件头与 EOF，Office/ZIP 检查压缩容器。
+
+本功能不提供知网检索、不绕过登录/验证码/付费权限；只传 DOI 的现有 PMC、官网与浏览器流程保持原有行为。不同机构订购范围和知网页面变化仍可能影响可用性。
+
 ### 安装
 
 ```bash

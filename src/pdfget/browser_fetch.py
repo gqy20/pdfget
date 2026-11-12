@@ -379,6 +379,13 @@ class BrowserFetcher:
         except Exception as exc:
             raise BrowserUnavailable(f"浏览器附件取件失败: {exc}") from exc
 
+    def open_context(self) -> Any:
+        """Reuse the configured persistent profile/CDP session for providers."""
+        factory = _load_sync_playwright()
+        if factory is None:
+            raise BrowserUnavailable("未安装 playwright，请安装 pdfget[browser]")
+        return self._ensure_context(factory)
+
     def _ensure_context(self, factory: Any) -> Any:
         """返回当前线程复用的浏览器上下文（首次使用时启动）。"""
         state = _thread_session

@@ -6,6 +6,8 @@
 
 import re
 
+from ..cnki import is_cnki_url
+
 
 class IdentifierUtils:
     """标识符工具类"""
@@ -15,6 +17,7 @@ class IdentifierUtils:
     TYPE_PMCID = "pmcid"
     TYPE_DOI = "doi"
     TYPE_ARXIV = "arxiv"
+    TYPE_CNKI = "cnki"
     TYPE_UNKNOWN = "unknown"
 
     @staticmethod
@@ -32,6 +35,9 @@ class IdentifierUtils:
             return IdentifierUtils.TYPE_UNKNOWN
 
         identifier = identifier.strip()
+
+        if is_cnki_url(identifier):
+            return IdentifierUtils.TYPE_CNKI
 
         # PMCID检测
         if identifier.lower().startswith("pmc"):
